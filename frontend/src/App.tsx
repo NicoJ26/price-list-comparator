@@ -137,7 +137,6 @@ function App() {
           <div className="brand-icon">PC</div>
           <span>PriceCompare</span>
         </div>
-        <span className="local-badge">Sistema local</span>
       </header>
 
       <section className="hero">
