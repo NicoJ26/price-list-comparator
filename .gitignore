@@ -1,0 +1,20 @@
+# Python
+venv/
+.venv/
+__pycache__/
+*.pyc
+.env
+
+# Node
+node_modules/
+dist/
+
+# Editor / sistema
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Listas de precios de prueba (pueden tener datos reales)
+*.pdf
+*.docx
+*.xlsx
