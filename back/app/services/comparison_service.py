@@ -312,6 +312,201 @@ def _items_desde_bloques_pdf(extraccion: dict) -> list[dict]:
     return items
 
 
+"""Funcion para asociar y reconocer productos por imagenes dando posibles candidatos"""
+
+def _items_desde_catalogo(extraccion: dict) -> list[dict]:
+    """
+    Detecta posibles productos en catálogos con diseño editorial.
+    Utiliza bloques visuales, coordenadas e imágenes.
+    """
+
+    candidatos = []
+
+    for pagina in extraccion.get("pages", []):
+
+        bloques = pagina.get("layout_blocks", [])
+        imagenes = pagina.get("images", [])
+
+        if not bloques:
+            continue
+
+        codigos = []
+        precios = []
+        descripciones = []
+
+        for bloque in bloques:
+
+            texto = bloque.get("text", "").strip()
+
+            if not texto:
+                continue
+
+            # Detectar códigos numéricos independientes.
+            if re.fullmatch(r"\d{1,6}", texto):
+                codigos.append(bloque)
+                continue
+
+            # Detectar precios.
+            precio = parse_precio(texto)
+
+            if precio is not None:
+                if re.search(r"\d", texto):
+                    precios.append({
+                        **bloque,
+                        "valor": precio
+                    })
+                continue
+
+            # Conservar textos que podrían ser descripciones.
+            if len(texto) >= 3:
+                descripciones.append(bloque)
+
+        print(
+            f"[CATALOGO] Página {pagina['page']} | "
+            f"Códigos: {len(codigos)} | "
+            f"Precios: {len(precios)} | "
+            f"Descripciones: {len(descripciones)} | "
+            f"Imágenes: {len(imagenes)}",
+            flush=True
+        )
+
+        candidatos.append({
+            "pagina": pagina["page"],
+            "codigos": codigos,
+            "precios": precios,
+            "descripciones": descripciones,
+            "imagenes": imagenes
+        })
+
+    return candidatos
+
+
+
+def _asociar_productos_catalogo(extraccion: dict) -> list[dict]:
+    """
+    Asocia imágenes, descripciones y precios mediante proximidad
+    espacial. No requiere códigos ni tablas.
+    """
+
+    productos = []
+
+    for pagina in extraccion.get("pages", []):
+
+        bloques = pagina.get("layout_blocks", [])
+        imagenes = pagina.get("images", [])
+        
+        # Dimensiones de la página
+        alto_pagina = pagina.get("page_height", 842)
+
+        # Excluir encabezados y pies de página
+        bloques = [
+            bloque
+            for bloque in bloques
+            if bloque["y0"] >= 60
+            and bloque["y1"] < alto_pagina - 40
+        ]
+
+        if not bloques or not imagenes:
+            continue
+
+        # Distancia entre dos rectángulos.
+        def distancia(a, b):
+
+            dx = max(
+                b["x0"] - a["x1"],
+                a["x0"] - b["x1"],
+                0
+            )
+
+            dy = max(
+                b["y0"] - a["y1"],
+                a["y0"] - b["y1"],
+                0
+            )
+
+            return (dx ** 2 + dy ** 2) ** 0.5
+
+        # Asignar cada bloque de texto a la imagen más cercana.
+        grupos = [[] for _ in imagenes]
+
+        for bloque in bloques:
+
+            distancias = [
+                distancia(bloque, imagen)
+                for imagen in imagenes
+            ]
+
+            indice = min(
+                range(len(distancias)),
+                key=lambda i: distancias[i]
+            )
+
+            # Evitar asociar textos demasiado alejados.
+            if distancias[indice] <= 250:
+                grupos[indice].append({
+                    **bloque,
+                    "_distancia": distancias[indice]
+                })
+
+        # Reconstruir los productos.
+        for imagen, grupo in zip(imagenes, grupos):
+
+            if not grupo:
+                continue
+
+            precios = []
+            descripciones = []
+
+            for bloque in grupo:
+
+                texto = bloque["text"].strip()
+                precio = parse_precio(texto)
+
+                if precio is not None:
+                    precios.append({
+                        **bloque,
+                        "valor": precio
+                    })
+
+                elif re.search(r"[A-Za-zÁÉÍÓÚáéíóúÑñ]", texto):
+                    descripciones.append(bloque)
+
+            if not precios or not descripciones:
+                continue
+
+            # Elegir el precio más cercano a la imagen.
+            precio_elegido = min(
+                precios,
+                key=lambda p: p["_distancia"]
+            )
+
+            # Ordenar los textos por su posición en la página.
+            descripciones.sort(
+                key=lambda b: (b["y0"], b["x0"])
+            )
+
+            descripcion = " ".join(
+                bloque["text"].strip()
+                for bloque in descripciones
+            )
+
+            productos.append({
+                "codigo": None,
+                "descripcion": descripcion,
+                "precio": precio_elegido["valor"],
+                "imagen": {
+                    "x0": imagen["x0"],
+                    "y0": imagen["y0"],
+                    "x1": imagen["x1"],
+                    "y1": imagen["y1"]
+                },
+                "pagina": pagina["page"]
+            })
+
+    return productos
+
+
+
 def _items_desde_ocr(extraccion: dict) -> list[dict]:
     """Convierte las filas reconstruidas por OCR en productos."""
 
@@ -499,6 +694,37 @@ def extraer_items(extraccion: dict) -> tuple[list[dict], str]:
     items_tablas = _items_desde_tablas(
         extraccion.get("tables") or []
     )
+
+    print("[DEBUG] Analizando estructura de catálogo", flush=True)
+
+    candidatos_catalogo = _items_desde_catalogo(extraccion)
+
+    print(
+        "[DEBUG] Páginas analizadas como catálogo:",
+        len(candidatos_catalogo),
+        flush=True
+    )
+
+    print("[DEBUG] Asociando productos del catálogo", flush=True)
+
+    productos_catalogo = _asociar_productos_catalogo(extraccion)
+
+    print(
+        "[DEBUG] Productos asociados:",
+        len(productos_catalogo),
+        flush=True
+    )
+
+    for producto in productos_catalogo:
+        print(
+            "[PRODUCTO CATALOGO]",
+            producto["descripcion"],
+            "| Precio:",
+            producto["precio"],
+            "| Página:",
+            producto["pagina"],
+            flush=True
+        )
 
     print("[DEBUG] Productos tablas:", len(items_tablas), flush=True)
 

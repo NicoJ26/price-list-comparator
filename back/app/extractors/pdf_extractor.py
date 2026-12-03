@@ -192,6 +192,71 @@ def reconstruct_rows(blocks, tolerance=None):
 
     return rows
 
+
+def extract_page_layout(page):
+    """
+    Extrae la distribución visual de una página:
+    bloques de texto, tamaños de fuente e imágenes.
+    """
+
+    data = page.get_text("dict")
+
+    text_blocks = []
+    images = []
+
+    for block in data.get("blocks", []):
+
+        bbox = block.get("bbox", (0, 0, 0, 0))
+
+        # Bloques de texto
+        if block.get("type") == 0:
+
+            lines = []
+            font_sizes = []
+
+            for line in block.get("lines", []):
+                line_text = ""
+
+                for span in line.get("spans", []):
+                    line_text += span.get("text", "")
+                    font_sizes.append(span.get("size", 0))
+
+                if line_text.strip():
+                    lines.append(line_text.strip())
+
+            text = "\n".join(lines).strip()
+
+            if text:
+                text_blocks.append({
+                    "x0": round(bbox[0], 2),
+                    "y0": round(bbox[1], 2),
+                    "x1": round(bbox[2], 2),
+                    "y1": round(bbox[3], 2),
+                    "text": text,
+                    "font_size": round(
+                        max(font_sizes) if font_sizes else 0, 2
+                    )
+                })
+
+        # Bloques de imágenes
+        elif block.get("type") == 1:
+
+            images.append({
+                "x0": round(bbox[0], 2),
+                "y0": round(bbox[1], 2),
+                "x1": round(bbox[2], 2),
+                "y1": round(bbox[3], 2),
+                "width": block.get("width", 0),
+                "height": block.get("height", 0),
+                "extension": block.get("ext", "")
+            })
+
+    return {
+        "text_blocks": text_blocks,
+        "images": images
+    }
+
+
 def extract_pdf(file_path: str):
 
     document = fitz.open(file_path)
@@ -223,6 +288,12 @@ def extract_pdf(file_path: str):
                     })
 
             blocks.sort(key=lambda item: (item["y0"], item["x0"]))
+
+            # Extraer información de la distribución visual
+            layout = extract_page_layout(page)
+
+            layout_blocks = layout["text_blocks"]
+            images = layout["images"]
 
             if page_number == 1:
                 print("\n========== DEBUG BLOQUES PDF ==========")
@@ -277,6 +348,14 @@ def extract_pdf(file_path: str):
                 "text": page_text,
                 "blocks": blocks,
                 "rows": rows,
+
+                # Nueva información visual
+                "layout_blocks": layout_blocks,
+                "images": images,
+                
+                "page_width": round(page.rect.width, 2),
+                "page_height": round(page.rect.height, 2),
+
                 "has_text": bool(page_text.strip()),
                 "needs_ocr": extraction_method == "ocr_error",
                 "extraction_method": extraction_method
