@@ -26,6 +26,7 @@ Tecnologías
 
 Estructura del proyecto
 
+```
 price-list-comparator/
 ├── back/
 │   ├── app/
@@ -45,3 +46,4 @@ price-list-comparator/
         │   └── comparisonApi.ts      # Llamadas a la API
         ├── App.tsx
         └── App.css
+```
