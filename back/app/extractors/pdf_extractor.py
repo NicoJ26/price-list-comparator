@@ -224,6 +224,19 @@ def extract_pdf(file_path: str):
 
             blocks.sort(key=lambda item: (item["y0"], item["x0"]))
 
+            if page_number == 1:
+                print("\n========== DEBUG BLOQUES PDF ==========")
+
+                for block in blocks[:100]:
+                    print(
+                        f"X0: {block['x0']:7.2f} | "
+                        f"Y0: {block['y0']:7.2f} | "
+                        f"X1: {block['x1']:7.2f} | "
+                        f"TEXTO: {block['text']!r}"
+                    )
+
+                print("========== FIN DEBUG ==========\n")
+
             page_text = "\n".join(
                 block["text"] for block in blocks
             )

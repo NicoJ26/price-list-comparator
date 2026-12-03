@@ -220,6 +220,16 @@ def _items_desde_texto(texto: str) -> list[dict]:
     items = []
     for linea in (texto or "").splitlines():
         m = _RE_LINEA.match(linea.strip())
+        
+        if "ACTRON" in linea.upper():
+            print(
+                "[DEBUG ACTRON TEXTO]",
+                repr(linea),
+                "| MATCH:",
+                m.groupdict() if m else None,
+                flush=True
+            ) 
+        
         if not m:
             continue
         precio = parse_precio(m.group("precio"))
@@ -234,38 +244,91 @@ def _items_desde_texto(texto: str) -> list[dict]:
     return items
 
 
-def _items_desde_texto_vertical(texto: str) -> list[dict]:
-    """Para PDFs donde cada campo sale en una línea: CODIGO / descripción / presentación / precio."""
-    lineas = [l.strip() for l in (texto or "").splitlines() if l.strip()]
-    registros, actual = [], None
-    for l in lineas:
-        if len(l) <= 12 and _RE_CODIGO.match(l):
-            actual = {"codigo": l, "lineas": []}
-            registros.append(actual)
-        elif actual is not None:
-            actual["lineas"].append(l)
 
+
+def _items_desde_bloques_pdf(extraccion: dict) -> list[dict]:
+    """
+    Extrae productos de bloques nativos de PyMuPDF.
+    Separa las columnas y obtiene exclusivamente el precio de Lista 6.
+    """
     items = []
-    for r in registros:
-        grupo = r["lineas"][:4]  # evita arrastrar pies de página al último ítem
-        idx_precio, precio = None, None
-        for i in range(len(grupo) - 1, -1, -1):
-            p = parse_precio(grupo[i])
-            if p is not None:
-                idx_precio, precio = i, p
-                break
-        resto = [l for i, l in enumerate(grupo) if i != idx_precio]
-        if precio is None or not resto:
-            continue
-        items.append({"codigo": r["codigo"], "descripcion": resto[0], "precio": precio})
-    return items
 
+    for pagina in extraccion.get("pages", []):
+        bloques = pagina.get("blocks", [])
+
+        if not bloques:
+            continue
+
+        # Separar las dos columnas por su coordenada horizontal.
+        columna_izquierda = []
+        columna_derecha = []
+
+        for bloque in bloques:
+            x0 = bloque.get("x0", 0)
+
+            if x0 < 300:
+                columna_izquierda.append(bloque)
+            else:
+                columna_derecha.append(bloque)
+
+        # Procesar cada columna independientemente.
+        for columna in (columna_izquierda, columna_derecha):
+            columna.sort(key=lambda b: b.get("y0", 0))
+
+            for bloque in columna:
+                lineas = [
+                    linea.strip()
+                    for linea in bloque.get("text", "").splitlines()
+                    if linea.strip()
+                ]
+
+                if len(lineas) < 4:
+                    continue
+
+                # El primer renglón debe ser un código numérico.
+                codigo = lineas[0]
+
+                if not re.fullmatch(r"\d{1,6}", codigo):
+                    continue
+
+                # Los dos últimos renglones son Lista 6 y Lista 15.
+                precio_lista_6 = parse_precio(lineas[-2])
+
+                if precio_lista_6 is None:
+                    continue
+
+                # La descripción puede ocupar varias líneas.
+                descripcion = " ".join(lineas[1:-2]).strip()
+
+                if not descripcion:
+                    continue
+
+                items.append({
+                    "codigo": codigo,
+                    "descripcion": descripcion,
+                    "precio": precio_lista_6
+                })
+
+    return items
 
 
 def _items_desde_ocr(extraccion: dict) -> list[dict]:
     """Convierte las filas reconstruidas por OCR en productos."""
 
     print("[DEBUG] Se ejecuto _items_desde_ocr()", flush=True)
+    
+    print("[DEBUG] Cantidad de páginas:", len(extraccion.get("pages", [])), flush=True)
+
+    for pagina in extraccion.get("pages", []):
+        print(
+            "[DEBUG] Página:",
+            pagina.get("page"),
+            "| Método:",
+            pagina.get("extraction_method"),
+            "| Filas:",
+            len(pagina.get("rows", [])),
+            flush=True
+        )
 
     items = []
 
@@ -280,6 +343,22 @@ def _items_desde_ocr(extraccion: dict) -> list[dict]:
             }
 
             bloques = fila.get("blocks", [])
+
+
+            print(
+                "[DEBUG BLOQUES COMPLETOS]",
+                [
+                    {
+                        "x0": b.get("x0"),
+                        "x1": b.get("x1"),
+                        "text": b.get("text"),
+                    }
+                    for b in bloques
+                ],
+                flush=True
+            )
+
+
 
             # Clasificar los bloques según su posición horizontal.
             for bloque in bloques:
@@ -399,10 +478,10 @@ def _items_desde_ocr(extraccion: dict) -> list[dict]:
 
     return items
 
+
 def extraer_items(extraccion: dict) -> tuple[list[dict], str]:
     print("[DEBUG] Se ejecuto extraer_items()", flush=True)
-    # Si el documento fue procesado mediante OCR,
-    # priorizamos las filas reconstruidas.
+
     paginas = extraccion.get("pages", [])
 
     tiene_ocr = any(
@@ -412,25 +491,31 @@ def extraer_items(extraccion: dict) -> tuple[list[dict], str]:
 
     if tiene_ocr:
         items_ocr = _items_desde_ocr(extraccion)
-
         if items_ocr:
             return items_ocr, "ocr"
 
-    # Mantener el comportamiento anterior para tablas nativas.
-    items = _items_desde_tablas(extraccion.get("tables") or [])
+    print("[DEBUG] Intentando extraer mediante tablas", flush=True)
 
-    if items:
-        return items, "tablas"
+    items_tablas = _items_desde_tablas(
+        extraccion.get("tables") or []
+    )
 
-    # Si no hay tablas, intentar extraer desde el texto.
-    texto = extraccion.get("full_text") or ""
+    print("[DEBUG] Productos tablas:", len(items_tablas), flush=True)
 
-    candidatos = [
-        _items_desde_texto_vertical(texto),
-        _items_desde_texto(texto)
-    ]
+    if items_tablas:
+        return items_tablas, "tablas"
 
-    return max(candidatos, key=len), "texto"
+    print("[DEBUG] Intentando extraer mediante bloques PDF", flush=True)
+
+    items = _items_desde_bloques_pdf(extraccion)
+
+    print("[DEBUG] Productos bloques PDF:", len(items), flush=True)
+
+    for item in items:
+        if "ACTRON" in item["descripcion"].upper():
+            print("[DEBUG ACTRON]", item, flush=True)
+
+    return items, "bloques_pdf"
 
 
 # ------------------------------------------------------------ comparación
