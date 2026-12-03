@@ -1,20 +1,36 @@
+
 # Python
 venv/
 .venv/
 __pycache__/
-*.pyc
+*.py[cod]
+*.pyo
+*.egg-info/
+
+# Variables de entorno
 .env
+.env.*
+!.env.example
 
 # Node
 node_modules/
 dist/
+front/.vite/
+
+# Archivos temporales y logs
+*.tmp
+*.log
+temp/
+tmp/
 
 # Editor / sistema
 .vscode/
+.idea/
 .DS_Store
 Thumbs.db
+desktop.ini
 
-# Listas de precios de prueba (pueden tener datos reales)
+# Listas de precios y documentos de prueba
 *.pdf
 *.docx
 *.xlsx

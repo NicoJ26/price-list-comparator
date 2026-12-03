@@ -4,16 +4,25 @@ import pdfplumber
 import pytesseract
 import os
 import statistics
+import shutil
 
 from io import BytesIO
 from PIL import Image, ImageOps, ImageEnhance
 from pytesseract import Output
 
 
-# Ruta de instalación de Tesseract
-TESSERACT_PATH = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+# Detectar automáticamente la ubicación de Tesseract
+TESSERACT_PATH = os.getenv("TESSERACT_CMD") or shutil.which("tesseract")
 
-if os.path.exists(TESSERACT_PATH):
+# Compatibilidad con Windows
+if not TESSERACT_PATH:
+    ruta_windows = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+
+    if os.path.exists(ruta_windows):
+        TESSERACT_PATH = ruta_windows
+
+# Configurar Tesseract si se encontró
+if TESSERACT_PATH:
     pytesseract.pytesseract.tesseract_cmd = TESSERACT_PATH
 
 
