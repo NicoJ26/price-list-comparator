@@ -5,7 +5,7 @@ from typing import Optional
 
 from rapidfuzz import fuzz, process  # pip install rapidfuzz
 
-UMBRAL_SIMILITUD = 85  # 0-100, para emparejar por descripción
+UMBRAL_SIMILITUD = 80  # 0-100, para emparejar por descripción
 
 # Palabras (prefijos) que identifican cada columna en los encabezados
 ENCABEZADOS = {
@@ -54,6 +54,104 @@ def parse_precio(valor) -> Optional[float]:
 
 def _celda(valor) -> str:
     return re.sub(r"\s+", " ", str(valor or "")).strip()
+
+
+
+# ------------------------------------------- OCR: separación de columnas
+
+# Posiciones horizontales aproximadas para esta primera prueba.
+# Se ajustarán según los resultados obtenidos.
+COLUMNAS_OCR = {
+    "codigo": (140, 195),
+    "descripcion": (195, 350),
+    "presentacion": (350, 450),
+    "precio": (450, 560),
+}
+
+
+def _clasificar_bloque_ocr(bloque: dict) -> Optional[str]:
+    """Identifica a qué columna pertenece un bloque OCR según su posición X."""
+
+    x0 = bloque.get("x0")
+
+    if x0 is None:
+        return None
+
+    for columna, (inicio, fin) in COLUMNAS_OCR.items():
+        if inicio <= x0 < fin:
+            return columna
+
+    return None
+
+
+def _separar_fila_ocr(fila: dict) -> dict:
+    """Separa los bloques de una fila OCR en columnas."""
+
+    resultado = {
+        "codigo": [],
+        "descripcion": [],
+        "presentacion": [],
+        "precio": [],
+    }
+
+    bloques = fila.get("blocks", [])
+
+    for bloque in bloques:
+        columna = _clasificar_bloque_ocr(bloque)
+
+        if columna:
+            resultado[columna].append(bloque.get("text", ""))
+
+    return {
+        columna: " ".join(textos).strip()
+        for columna, textos in resultado.items()
+    }
+
+# ------------------------------------------- NORMALIZACIÓN GENÉRICA OCR
+
+def normalizar_descripcion(descripcion: str) -> str:
+    """
+    Normaliza una descripción sin depender de nombres de productos.
+    Conserva palabras, números y unidades.
+    """
+
+    texto = str(descripcion or "").lower().strip()
+
+    # Normalizar acentos.
+    texto = unicodedata.normalize("NFKD", texto)
+    texto = "".join(
+        caracter for caracter in texto
+        if not unicodedata.combining(caracter)
+    )
+
+    # Unificar espacios.
+    texto = re.sub(r"\s+", " ", texto)
+
+    # Quitar espacios innecesarios alrededor de signos.
+    texto = re.sub(r"\s+([.,/-])", r"\1", texto)
+    texto = re.sub(r"([.,/-])\s+", r"\1", texto)
+
+    return texto.strip()
+
+
+def normalizar_presentacion(presentacion: str) -> str:
+    """Normaliza el formato de presentación sin cambiar su significado."""
+
+    texto = normalizar_descripcion(presentacion)
+
+    # Unificar espacios entre cantidad y unidad.
+    texto = re.sub(r"(\d)\s+(ml|kg|mg|g|l)\b", r"\1 \2", texto)
+
+    return texto
+
+
+def normalizar_precio_ocr(precio: str) -> Optional[float]:
+    """
+    Interpreta precios con formatos habituales.
+    No intenta adivinar dígitos perdidos o agregados por el OCR.
+    """
+
+    return parse_precio(precio)
 
 
 # ------------------------------------------- extracción: tablas -> ítems
@@ -163,14 +261,175 @@ def _items_desde_texto_vertical(texto: str) -> list[dict]:
     return items
 
 
+
+def _items_desde_ocr(extraccion: dict) -> list[dict]:
+    """Convierte las filas reconstruidas por OCR en productos."""
+
+    print("[DEBUG] Se ejecuto _items_desde_ocr()", flush=True)
+
+    items = []
+
+    for pagina in extraccion.get("pages", []):
+        for fila in pagina.get("rows", []):
+
+            columnas = {
+                "codigo": [],
+                "descripcion": [],
+                "presentacion": [],
+                "precio": []
+            }
+
+            bloques = fila.get("blocks", [])
+
+            # Clasificar los bloques según su posición horizontal.
+            for bloque in bloques:
+                columna = _clasificar_bloque_ocr(bloque)
+
+                if not columna:
+                    continue
+
+                texto = _celda(bloque.get("text", ""))
+
+                if not texto:
+                    continue
+
+                # Ignorar símbolos sueltos, pero conservar palabras
+                # aunque tengan confianza OCR baja.
+                if not re.search(r"[A-Za-zÁÉÍÓÚáéíóúÑñ0-9]", texto):
+                    continue
+
+                columnas[columna].append(bloque)
+
+            # Ordenar los bloques de izquierda a derecha.
+            for columna in columnas:
+                columnas[columna].sort(
+                    key=lambda bloque: bloque.get("x0", 0)
+                )
+
+            # Reconstruir los textos.
+            codigo = " ".join(
+                _celda(b["text"]) for b in columnas["codigo"]
+            ).strip()
+
+            descripcion = " ".join(
+                _celda(b["text"]) for b in columnas["descripcion"]
+            ).strip()
+
+            presentacion = " ".join(
+                _celda(b["text"]) for b in columnas["presentacion"]
+            ).strip()
+
+            # Obtener los bloques del precio.
+            bloques_precio = columnas["precio"]
+
+            print(
+                f"[DEBUG FILA] Descripcion: {descripcion} | "
+                f"Bloques precio: {[b.get('text') for b in bloques_precio]}",
+                flush=True
+            )
+
+            candidatos_precio = [
+                bloque for bloque in bloques_precio
+                if re.search(r"\d", str(bloque.get("text", "")))
+            ]
+
+            if not candidatos_precio:
+                continue
+
+            # Seleccionar el bloque con mayor cantidad de dígitos.
+            candidatos_precio.sort(
+                key=lambda bloque: (
+                    len(re.sub(r"\D", "", str(bloque.get("text", "")))),
+                    len(str(bloque.get("text", ""))),
+                    bloque.get("x0", 0)
+                ),
+                reverse=True
+            )
+
+            bloque_principal = candidatos_precio[0]
+
+            precio_texto = _celda(
+                bloque_principal.get("text", "")
+            )
+
+            precio = normalizar_precio_ocr(precio_texto)
+
+            print(
+                f"[OCR PRECIO] Descripcion: {descripcion} | "
+                f"Codigo: {codigo} | "
+                f"Bloques: {[(b.get('text'), b.get('confidence')) for b in bloques_precio]} | "
+                f"Seleccionado: {precio_texto} | "
+                f"Resultado: {precio}",
+                flush=True
+            )
+
+            if precio is None or not descripcion:
+                continue
+
+            precio_original = " ".join(
+                _celda(b["text"]) for b in bloques_precio
+            )
+
+            confianzas = [
+                b["confidence"]
+                for b in bloques
+                if isinstance(b.get("confidence"), (int, float))
+            ]
+
+            confianza_precio = bloque_principal.get("confidence")
+
+            requiere_revision = (
+                len(candidatos_precio) > 1
+                or confianza_precio is None
+                or confianza_precio < 85
+            )
+
+            items.append({
+                "codigo": codigo or None,
+                "descripcion": descripcion,
+                "presentacion": presentacion,
+                "precio": precio,
+                "descripcion_original": descripcion,
+                "presentacion_original": presentacion,
+                "precio_original": precio_original,
+                "origen": "ocr",
+                "confianza": confianza_precio,
+                "requiere_revision": requiere_revision
+            })
+
+    return items
+
 def extraer_items(extraccion: dict) -> tuple[list[dict], str]:
-    """Convierte la salida de extract_pdf / extract_word en una lista de ítems."""
+    print("[DEBUG] Se ejecuto extraer_items()", flush=True)
+    # Si el documento fue procesado mediante OCR,
+    # priorizamos las filas reconstruidas.
+    paginas = extraccion.get("pages", [])
+
+    tiene_ocr = any(
+        pagina.get("extraction_method") == "ocr"
+        for pagina in paginas
+    )
+
+    if tiene_ocr:
+        items_ocr = _items_desde_ocr(extraccion)
+
+        if items_ocr:
+            return items_ocr, "ocr"
+
+    # Mantener el comportamiento anterior para tablas nativas.
     items = _items_desde_tablas(extraccion.get("tables") or [])
+
     if items:
         return items, "tablas"
 
+    # Si no hay tablas, intentar extraer desde el texto.
     texto = extraccion.get("full_text") or ""
-    candidatos = [_items_desde_texto_vertical(texto), _items_desde_texto(texto)]
+
+    candidatos = [
+        _items_desde_texto_vertical(texto),
+        _items_desde_texto(texto)
+    ]
+
     return max(candidatos, key=len), "texto"
 
 
@@ -181,20 +440,44 @@ class Item:
     descripcion: str
     precio: float
     clave: str
+    origen: Optional[str] = None
+    confianza: Optional[float] = None
+    requiere_revision: bool = False
+
 
 
 def _a_item(raw: dict) -> Optional[Item]:
     precio = raw.get("precio")
+
     if precio is None:
         return None
+
     descripcion = str(raw.get("descripcion", "")).strip()
-    return Item(_normalizar_codigo(raw.get("codigo")), descripcion, float(precio), _normalizar_texto(descripcion))
+
+    return Item(
+        codigo=_normalizar_codigo(raw.get("codigo")),
+        descripcion=descripcion,
+        precio=float(precio),
+        clave=_normalizar_texto(descripcion),
+        origen=raw.get("origen"),
+        confianza=raw.get("confianza"),
+        requiere_revision=bool(raw.get("requiere_revision", False))
+    )
+
 
 
 def _diferencia(a: Item, b: Item, criterio: str, similitud: float) -> dict:
     dif = round(b.precio - a.precio, 2)
     pct = round(dif / a.precio * 100, 2) if a.precio else None
+
     estado = "igual" if dif == 0 else ("subio" if dif > 0 else "bajo")
+
+    revisar = (
+        a.requiere_revision
+        or b.requiere_revision
+        or (criterio == "descripcion" and similitud < 95)
+    )
+
     return {
         "codigo": a.codigo or b.codigo,
         "descripcion_a": a.descripcion,
@@ -206,8 +489,11 @@ def _diferencia(a: Item, b: Item, criterio: str, similitud: float) -> dict:
         "estado": estado,
         "emparejado_por": criterio,
         "similitud": round(similitud, 1),
-        # emparejado por descripción con similitud baja: conviene revisarlo a mano
-        "revisar": criterio == "descripcion" and similitud < 95,
+        "revisar": revisar,
+        "confianza_a": a.confianza,
+        "confianza_b": b.confianza,
+        "origen_a": a.origen,
+        "origen_b": b.origen,
     }
 
 
@@ -238,6 +524,7 @@ def comparar_listas(lista_a: list[dict], lista_b: list[dict]) -> dict:
     for ia, a in enumerate(items_a):
         if ia in usados_a or not a.clave or not pendientes_b:
             continue
+        
         res = process.extractOne(a.clave, pendientes_b, scorer=fuzz.token_sort_ratio,
                                  score_cutoff=UMBRAL_SIMILITUD)
         if res:

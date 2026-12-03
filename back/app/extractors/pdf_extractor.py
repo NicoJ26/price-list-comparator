@@ -1,44 +1,308 @@
+
 import fitz
 import pdfplumber
+import pytesseract
+import os
+import statistics
 
-# 1° intento: tablas con bordes. 2° intento: tablas alineadas por texto (sin bordes)
-TABLE_SETTINGS = [
-    None,
-    {
-        "vertical_strategy": "text",
-        "horizontal_strategy": "text",
-        "snap_tolerance": 4,
-        "intersection_tolerance": 5,
-    },
-]
+from io import BytesIO
+from PIL import Image, ImageOps, ImageEnhance
+from pytesseract import Output
 
 
-def _tablas_de_pagina(page):
-    for settings in TABLE_SETTINGS:
-        tables = page.extract_tables(settings)
-        tables = [t for t in tables if t and len(t) > 1 and len(t[0]) >= 3]
-        if tables:
-            return tables
-    return []
+# Ruta de instalación de Tesseract
+TESSERACT_PATH = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
+if os.path.exists(TESSERACT_PATH):
+    pytesseract.pytesseract.tesseract_cmd = TESSERACT_PATH
+
+
+def extract_ocr(page):
+    """
+    Convierte una página PDF en imagen, mejora su calidad
+    y recupera cada palabra con sus coordenadas y confianza.
+    """
+
+    scale = 500 / 72
+
+    pixmap = page.get_pixmap(
+        matrix=fitz.Matrix(scale, scale),
+        alpha=False
+    )
+
+    image = Image.open(BytesIO(pixmap.tobytes("png")))
+
+    # Preprocesamiento de imagen
+    image = ImageOps.grayscale(image)
+    image = ImageOps.autocontrast(image)
+    image = ImageEnhance.Contrast(image).enhance(1.8)
+    image = ImageEnhance.Sharpness(image).enhance(1.5)
+
+    # Reconocimiento OCR
+    data = pytesseract.image_to_data(
+        image,
+        lang="spa+eng",
+        config="--oem 3 --psm 6 -c preserve_interword_spaces=1",
+        output_type=Output.DICT
+    )
+
+    blocks = []
+
+    for i, word in enumerate(data["text"]):
+
+        word = word.strip()
+
+        if not word:
+            continue
+
+        try:
+            confidence = float(data["conf"][i])
+        except (ValueError, TypeError):
+            continue
+
+        # No descartamos palabras por baja confianza.
+        # Las conservamos para poder revisarlas posteriormente.
+        if confidence < 0:
+            continue
+
+        left = data["left"][i]
+        top = data["top"][i]
+
+        right = left + data["width"][i]
+        bottom = top + data["height"][i]
+
+        blocks.append({
+            "x0": round(left / scale, 2),
+            "y0": round(top / scale, 2),
+            "x1": round(right / scale, 2),
+            "y1": round(bottom / scale, 2),
+            "text": word,
+            "confidence": round(confidence, 2)
+        })
+
+    blocks.sort(
+        key=lambda item: (
+            (item["y0"] + item["y1"]) / 2,
+            item["x0"]
+        )
+    )
+
+    return blocks
+
+
+def reconstruct_rows(blocks, tolerance=None):
+    """
+    Agrupa los bloques OCR en filas utilizando sus centros
+    verticales y una tolerancia adaptativa.
+    """
+
+    if not blocks:
+        return []
+
+    sorted_blocks = sorted(
+        blocks,
+        key=lambda item: (
+            (item["y0"] + item["y1"]) / 2,
+            item["x0"]
+        )
+    )
+
+    # Calculamos la altura promedio de las palabras
+    heights = [
+        block["y1"] - block["y0"]
+        for block in sorted_blocks
+        if block["y1"] > block["y0"]
+    ]
+
+    median_height = statistics.median(heights) if heights else 10
+
+    # Tolerancia adaptativa
+    row_tolerance = (
+        tolerance if tolerance is not None
+        else max(3, median_height * 0.65)
+    )
+
+    grouped_rows = []
+
+    for block in sorted_blocks:
+
+        center_y = (block["y0"] + block["y1"]) / 2
+
+        # Buscamos la fila existente más cercana
+        best_row = None
+        best_distance = float("inf")
+
+        for row in grouped_rows:
+
+            distance = abs(center_y - row["center_y"])
+
+            if distance <= row_tolerance and distance < best_distance:
+                best_row = row
+                best_distance = distance
+
+        if best_row is None:
+
+            grouped_rows.append({
+                "center_y": center_y,
+                "blocks": [block]
+            })
+
+        else:
+
+            best_row["blocks"].append(block)
+
+            centers = [
+                (item["y0"] + item["y1"]) / 2
+                for item in best_row["blocks"]
+            ]
+
+            best_row["center_y"] = statistics.median(centers)
+
+    # Ordenar filas verticalmente
+    grouped_rows.sort(key=lambda row: row["center_y"])
+
+    rows = []
+
+    for index, row in enumerate(grouped_rows, start=1):
+
+        row_blocks = sorted(
+            row["blocks"],
+            key=lambda item: item["x0"]
+        )
+
+        cells = [
+            block["text"]
+            for block in row_blocks
+        ]
+
+        rows.append({
+            "row": index,
+            "y": round(row["center_y"], 2),
+            "cells": cells,
+            "text": " ".join(cells),
+            "blocks": row_blocks,
+            "average_confidence": round(
+                statistics.mean(
+                    block["confidence"]
+                    for block in row_blocks
+                ),
+                2
+            )
+        })
+
+    return rows
 
 def extract_pdf(file_path: str):
-    document = fitz.open(file_path)
-    pages = []
-    for page_number, page in enumerate(document, start=1):
-        pages.append({"page": page_number, "text": page.get_text("text")})
-    document.close()
 
+    document = fitz.open(file_path)
+
+    pages = []
     extracted_tables = []
+    all_text = []
+    ocr_pages = []
+    ocr_errors = []
+
+    try:
+        for page_number, page in enumerate(document, start=1):
+
+            # 1. Extraer texto nativo
+            raw_blocks = page.get_text("blocks")
+
+            blocks = []
+
+            for block in raw_blocks:
+                x0, y0, x1, y1, text = block[:5]
+
+                if text.strip():
+                    blocks.append({
+                        "x0": round(x0, 2),
+                        "y0": round(y0, 2),
+                        "x1": round(x1, 2),
+                        "y1": round(y1, 2),
+                        "text": text.strip()
+                    })
+
+            blocks.sort(key=lambda item: (item["y0"], item["x0"]))
+
+            page_text = "\n".join(
+                block["text"] for block in blocks
+            )
+
+            extraction_method = "text"
+
+            # 2. Aplicar OCR si no hay suficiente texto
+            if len(page_text.strip()) <= 30:
+
+                try:
+                    blocks = extract_ocr(page)
+
+                    page_text = "\n".join(
+                        block["text"] for block in blocks
+                    )
+
+                    extraction_method = "ocr"
+                    ocr_pages.append(page_number)
+
+                except Exception as error:
+                    ocr_errors.append({
+                        "page": page_number,
+                        "error": str(error)
+                    })
+
+                    extraction_method = "ocr_error"
+
+            # Reconstruir filas cuando la página utiliza OCR
+            rows = []
+
+            if extraction_method == "ocr":
+                rows = reconstruct_rows(blocks)
+
+            all_text.append(page_text)
+
+            pages.append({
+                "page": page_number,
+                "text": page_text,
+                "blocks": blocks,
+                "rows": rows,
+                "has_text": bool(page_text.strip()),
+                "needs_ocr": extraction_method == "ocr_error",
+                "extraction_method": extraction_method
+            })
+
+    finally:
+        document.close()
+
+    # 3. Intentar detectar tablas
     with pdfplumber.open(file_path) as pdf:
+
         for page_number, page in enumerate(pdf.pages, start=1):
-            for table in _tablas_de_pagina(page):
-                extracted_tables.append({"page": page_number, "rows": table})
+
+            try:
+                tables = page.extract_tables()
+
+                for table in tables:
+                    if table:
+                        extracted_tables.append({
+                            "page": page_number,
+                            "rows": table
+                        })
+
+            except Exception:
+                continue
+
+    full_text = "\n".join(all_text)
 
     return {
         "type": "pdf",
-        "pages": pages,
         "total_pages": len(pages),
+        "pages": pages,
         "tables": extracted_tables,
-        "full_text": "\n".join(p["text"] for p in pages),
+        "full_text": full_text,
+        "extraction_info": {
+            "method": "pymupdf + pdfplumber + tesseract",
+            "tables_found": len(extracted_tables),
+            "ocr_pages": ocr_pages,
+            "ocr_errors": ocr_errors,
+            "requires_ocr": len(ocr_errors) > 0
+        }
     }
