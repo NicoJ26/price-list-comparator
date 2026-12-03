@@ -426,27 +426,83 @@ def _asociar_productos_catalogo(extraccion: dict) -> list[dict]:
 
             return (dx ** 2 + dy ** 2) ** 0.5
 
-        # Asignar cada bloque de texto a la imagen más cercana.
+        print("\n[DEBUG DISTRIBUCION DE PAGINA]", flush=True)
+
+        for bloque in bloques:
+            print(
+                f"Y0: {bloque['y0']:.2f} | "
+                f"Y1: {bloque['y1']:.2f} | "
+                f"X0: {bloque['x0']:.2f} | "
+                f"X1: {bloque['x1']:.2f} | "
+                f"TEXTO: {bloque['text']!r}",
+                flush=True
+            )
+
+        # Detectar la primera posición vertical de los precios.
+        bloques_precio = [
+            bloque
+            for bloque in bloques
+            if parse_precio(bloque["text"]) is not None
+        ]
+
+        if bloques_precio:
+
+            primer_precio_y = min(
+                bloque["y0"]
+                for bloque in bloques_precio
+            )
+
+            # Excluir textos ubicados por encima de la zona
+            # donde comienzan los productos.
+            bloques = [
+                bloque
+                for bloque in bloques
+                if bloque["y0"] >= primer_precio_y
+            ]
+
+        # Asignar cada bloque a la imagen correspondiente
+        # utilizando su posición horizontal y vertical.
         grupos = [[] for _ in imagenes]
 
         for bloque in bloques:
 
-            distancias = [
-                distancia(bloque, imagen)
-                for imagen in imagenes
-            ]
+            candidatos = []
 
-            indice = min(
-                range(len(distancias)),
-                key=lambda i: distancias[i]
-            )
+            for i, imagen in enumerate(imagenes):
 
-            # Evitar asociar textos demasiado alejados.
-            if distancias[indice] <= 250:
-                grupos[indice].append({
-                    **bloque,
-                    "_distancia": distancias[indice]
-                })
+                # Centro horizontal de ambos elementos.
+                centro_bloque = (bloque["x0"] + bloque["x1"]) / 2
+                centro_imagen = (imagen["x0"] + imagen["x1"]) / 2
+
+                # Diferencia horizontal entre centros.
+                diferencia_x = abs(centro_bloque - centro_imagen)
+
+                # Distancia vertical entre los elementos.
+                diferencia_y = distancia(bloque, imagen)
+
+                # Ancho de la imagen.
+                ancho_imagen = imagen["x1"] - imagen["x0"]
+
+                # El bloque debe estar dentro de la región
+                # horizontal aproximada de la imagen.
+                if diferencia_x <= ancho_imagen * 0.85:
+                    candidatos.append({
+                        "indice": i,
+                        "distancia": diferencia_y + diferencia_x * 0.5
+                    })
+
+            if candidatos:
+
+                mejor = min(
+                    candidatos,
+                    key=lambda c: c["distancia"]
+                )
+
+                if mejor["distancia"] <= 250:
+                    grupos[mejor["indice"]].append({
+                        **bloque,
+                        "_distancia": mejor["distancia"]
+                    })
 
         # Reconstruir los productos.
         for imagen, grupo in zip(imagenes, grupos):
@@ -735,13 +791,30 @@ def extraer_items(extraccion: dict) -> tuple[list[dict], str]:
 
     items = _items_desde_bloques_pdf(extraccion)
 
+
     print("[DEBUG] Productos bloques PDF:", len(items), flush=True)
 
     for item in items:
         if "ACTRON" in item["descripcion"].upper():
             print("[DEBUG ACTRON]", item, flush=True)
 
-    return items, "bloques_pdf"
+    # Si se encontraron productos mediante bloques PDF,
+    # conservar el método tradicional.
+    if items:
+        return items, "bloques_pdf"
+
+    # Si no hay productos tradicionales, utilizar el catálogo.
+    if productos_catalogo:
+        print(
+            "[DEBUG] Utilizando productos del catálogo:",
+            len(productos_catalogo),
+            flush=True
+        )
+
+        return productos_catalogo, "catalogo"
+
+    return [], "sin_resultados"
+
 
 
 # ------------------------------------------------------------ comparación
