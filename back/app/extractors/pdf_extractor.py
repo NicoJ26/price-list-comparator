@@ -202,15 +202,17 @@ def reconstruct_rows(blocks, tolerance=None):
     return rows
 
 
+
 def extract_page_layout(page):
     """
     Extrae la distribución visual de una página:
-    bloques de texto, tamaños de fuente e imágenes.
+    bloques de texto, líneas individuales, tamaños de fuente e imágenes.
     """
 
     data = page.get_text("dict")
 
     text_blocks = []
+    line_blocks = []
     images = []
 
     for block in data.get("blocks", []):
@@ -224,14 +226,36 @@ def extract_page_layout(page):
             font_sizes = []
 
             for line in block.get("lines", []):
+
                 line_text = ""
+                line_font_sizes = []
 
                 for span in line.get("spans", []):
                     line_text += span.get("text", "")
-                    font_sizes.append(span.get("size", 0))
+
+                    size = span.get("size", 0)
+                    font_sizes.append(size)
+                    line_font_sizes.append(size)
 
                 if line_text.strip():
-                    lines.append(line_text.strip())
+                    line_text = line_text.strip()
+                    lines.append(line_text)
+
+                    # Coordenadas individuales de cada línea
+                    line_bbox = line.get("bbox", (0, 0, 0, 0))
+
+                    line_blocks.append({
+                        "x0": round(line_bbox[0], 2),
+                        "y0": round(line_bbox[1], 2),
+                        "x1": round(line_bbox[2], 2),
+                        "y1": round(line_bbox[3], 2),
+                        "text": line_text,
+                        "font_size": round(
+                            max(line_font_sizes)
+                            if line_font_sizes else 0,
+                            2
+                        )
+                    })
 
             text = "\n".join(lines).strip()
 
@@ -243,7 +267,8 @@ def extract_page_layout(page):
                     "y1": round(bbox[3], 2),
                     "text": text,
                     "font_size": round(
-                        max(font_sizes) if font_sizes else 0, 2
+                        max(font_sizes) if font_sizes else 0,
+                        2
                     )
                 })
 
@@ -262,6 +287,7 @@ def extract_page_layout(page):
 
     return {
         "text_blocks": text_blocks,
+        "line_blocks": line_blocks,
         "images": images
     }
 
@@ -302,7 +328,18 @@ def extract_pdf(file_path: str):
             layout = extract_page_layout(page)
 
             layout_blocks = layout["text_blocks"]
+            line_blocks = layout["line_blocks"]
             images = layout["images"]
+
+            if page_number == 4:
+                print("\n===== DEBUG LINE_BLOCKS =====")
+                print("Claves de layout:", layout.keys())
+                print("Cantidad de líneas:", len(layout["line_blocks"]))
+
+                for linea in layout["line_blocks"]:
+                    print(linea)
+
+                print("===== FIN DEBUG LINE_BLOCKS =====\n")
 
             if page_number == 1:
                 print("\n========== DEBUG BLOQUES PDF ==========")
@@ -360,6 +397,7 @@ def extract_pdf(file_path: str):
 
                 # Nueva información visual
                 "layout_blocks": layout_blocks,
+                "line_blocks": line_blocks,
                 "images": images,
                 
                 "page_width": round(page.rect.width, 2),
