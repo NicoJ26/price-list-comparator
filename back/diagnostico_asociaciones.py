@@ -45,9 +45,9 @@ try:
         resultado = extraer_productos_pagina(pagina)
         productos = resultado["productos"]
 
-        print("\n" + "=" * 90)
-        print(f"PAGINA {numero}")
-        print("=" * 90)
+        #print("\n" + "=" * 90)
+        #print(f"PAGINA {numero}")
+        #print("=" * 90)
 
         for i, producto in enumerate(productos, 1):
             print(

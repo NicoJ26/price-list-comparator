@@ -192,6 +192,7 @@ def detectar_presentaciones(lineas):
 
 
 
+
 def detectar_ofertas(lineas):
     """Detecta menciones de ofertas y conserva su ubicación."""
     ofertas = []
@@ -222,19 +223,198 @@ def detectar_ofertas(lineas):
 
 
 
+
+def detectar_regiones_verticales(imagen, ancho_minimo=20, alto_minimo=45):
+    """
+    Detecta regiones que podrían contener texto impreso verticalmente.
+
+    Analiza proyecciones en X e Y para evitar recortar franjas
+    que ocupen innecesariamente toda la imagen.
+
+    Utiliza exclusivamente Pillow.
+    """
+
+    mascara = imagen.point(
+        lambda pixel: 255 if pixel < 150 else 0
+    )
+
+    ancho, alto = imagen.size
+
+    def agrupar_intervalos(valores, umbral, minimo, separacion=3):
+        """
+        Agrupa posiciones consecutivas que superan un umbral.
+        También une pequeños espacios entre grupos.
+        """
+
+        intervalos = []
+        inicio = None
+        ultimo_activo = None
+
+        for posicion, cantidad in enumerate(valores):
+
+            if cantidad > umbral:
+
+                if inicio is None:
+                    inicio = posicion
+
+                ultimo_activo = posicion
+
+            elif inicio is not None:
+
+                if posicion - ultimo_activo > separacion:
+                    if ultimo_activo + 1 - inicio >= minimo:
+                        intervalos.append((inicio, ultimo_activo + 1))
+
+                    inicio = None
+                    ultimo_activo = None
+
+        if inicio is not None:
+            if ultimo_activo + 1 - inicio >= minimo:
+                intervalos.append((inicio, ultimo_activo + 1))
+
+        return intervalos
+
+    # ---------------------------------------------------------
+    # 1. Proyección horizontal: detectar franjas candidatas X.
+    # ---------------------------------------------------------
+
+    proyeccion_x = []
+
+    for x in range(ancho):
+
+        columna = mascara.crop(
+            (x, 0, x + 1, alto)
+        )
+
+        cantidad = columna.histogram()[255]
+        proyeccion_x.append(cantidad)
+
+    umbral_x = max(3, int(alto * 0.003))
+
+    franjas = agrupar_intervalos(
+        proyeccion_x,
+        umbral_x,
+        ancho_minimo,
+        separacion=4
+    )
+    
+    print(
+        f"\n[VERTICAL] Imagen: {ancho}x{alto} | "
+        f"Umbral X: {umbral_x} | "
+        f"Franjas detectadas: {len(franjas)}"
+    )
+
+    for indice, (x0, x1) in enumerate(franjas):
+        print(
+            f"[VERTICAL] Franja {indice}: "
+            f"X={x0}-{x1} | Ancho={x1 - x0}"
+        )
+
+    recortes = []
+
+    # ---------------------------------------------------------
+    # 2. Dentro de cada franja, detectar segmentos en Y.
+    # ---------------------------------------------------------
+
+    for x0, x1 in franjas:
+
+        ancho_franja = x1 - x0
+
+        # Evitar franjas excesivamente anchas.
+        if ancho_franja > ancho * 0.40:
+            continue
+
+        franja = mascara.crop(
+            (x0, 0, x1, alto)
+        )
+
+        proyeccion_y = []
+
+        for y in range(alto):
+
+            fila = franja.crop(
+                (0, y, ancho_franja, y + 1)
+            )
+
+            cantidad = fila.histogram()[255]
+            proyeccion_y.append(cantidad)
+
+        umbral_y = max(
+            2,
+            int(ancho_franja * 0.025)
+        )
+
+        segmentos_y = agrupar_intervalos(
+            proyeccion_y,
+            umbral_y,
+            alto_minimo,
+            separacion=5
+        )
+
+        print(
+            f"[VERTICAL] Franja X={x0}-{x1} | "
+            f"Umbral Y={umbral_y} | "
+            f"Segmentos: {len(segmentos_y)}"
+        )
+
+        for indice, (y0, y1) in enumerate(segmentos_y):
+            print(
+                f"[VERTICAL] Segmento {indice}: "
+                f"Y={y0}-{y1} | "
+                f"Ancho={ancho_franja} | "
+                f"Alto={y1 - y0}"
+            )
+
+        for y0, y1 in segmentos_y:
+
+            ancho_region = ancho_franja
+            alto_region = y1 - y0
+
+            if alto_region < alto_minimo:
+                continue
+
+            # El texto vertical debe tener mayor altura que ancho.
+            if ancho_region >= alto_region:
+                continue
+
+            # Evitar regiones demasiado grandes.
+            if ancho_region * alto_region > ancho * alto * 0.25:
+                continue
+
+            recorte = imagen.crop(
+                (x0, y0, x1, y1)
+            )
+
+            recortes.append({
+                "imagen": recorte,
+                "x0": x0,
+                "y0": y0,
+                "x1": x1,
+                "y1": y1
+            })
+
+    return recortes
+
+
+
 def ocr_imagenes_pagina(
     pagina,
     escala=3,
     conf_minima=40,
     psm=11,
     invertir=False,
-    layout=None
+    layout=None,
+    rotaciones=(0,),
+    detectar_vertical=True
 ):
     """
     Ejecuta OCR sobre las imágenes de una página PDF.
 
-    Recibe opcionalmente el layout para evitar extraerlo
-    nuevamente en cada pasada OCR.
+    Mantiene el OCR normal y agrega una pasada complementaria
+    sobre regiones estrechas y altas, rotadas 90 y 270 grados.
+
+    Todas las coordenadas se devuelven en el sistema original
+    del PDF.
     """
 
     if layout is None:
@@ -263,84 +443,219 @@ def ocr_imagenes_pagina(
             alpha=False
         )
 
-        img = Image.open(
+        img_original = Image.open(
             io.BytesIO(pix.tobytes("png"))
         ).convert("L")
 
-        img = ImageOps.autocontrast(img)
+        img_original = ImageOps.autocontrast(img_original)
 
         if invertir:
-            img = ImageOps.invert(img)
+            img_original = ImageOps.invert(img_original)
 
-        datos = pytesseract.image_to_data(
+        ancho_original, alto_original = img_original.size
+
+
+        def procesar_ocr(
             img,
-            lang="spa+eng",
-            config=f"--oem 3 --psm {psm}",
-            output_type=pytesseract.Output.DICT
-        )
+            rotacion,
+            origen_x=0,
+            origen_y=0,
+            ancho_base=None,
+            alto_base=None,
+            regional=False
+        ):
 
-        lineas = {}
-
-        for i, texto in enumerate(datos["text"]):
-
-            texto = texto.strip()
-
-            try:
-                conf = float(datos["conf"][i])
-            except (ValueError, TypeError):
-                conf = -1
-
-            if not texto or conf < conf_minima:
-                continue
-
-            clave = (
-                datos["block_num"][i],
-                datos["par_num"][i],
-                datos["line_num"][i]
+            datos = pytesseract.image_to_data(
+                img,
+                lang="spa+eng",
+                config=f"--oem 3 --psm {psm}",
+                output_type=pytesseract.Output.DICT
             )
 
-            x0 = info["x0"] + datos["left"][i] / escala
-            y0 = info["y0"] + datos["top"][i] / escala
+            # Dimensiones de la imagen ANTES de rotarla.
+            # En OCR regional corresponden al recorte.
+            if ancho_base is None:
+                ancho_base = ancho_original
 
-            x1 = x0 + datos["width"][i] / escala
-            y1 = y0 + datos["height"][i] / escala
+            if alto_base is None:
+                alto_base = alto_original
 
-            if clave not in lineas:
-                lineas[clave] = {
-                    "palabras": [],
-                    "x0": x0,
-                    "y0": y0,
-                    "x1": x1,
-                    "y1": y1,
-                    "conf": []
-                }
+            lineas = {}
 
-            linea = lineas[clave]
+            for i, texto in enumerate(datos["text"]):
 
-            linea["palabras"].append(texto)
-            linea["conf"].append(conf)
+                texto = texto.strip()
 
-            linea["x0"] = min(linea["x0"], x0)
-            linea["y0"] = min(linea["y0"], y0)
-            linea["x1"] = max(linea["x1"], x1)
-            linea["y1"] = max(linea["y1"], y1)
+                try:
+                    conf = float(datos["conf"][i])
+                except (ValueError, TypeError):
+                    conf = -1
 
-        for linea in lineas.values():
+                if not texto or conf < conf_minima:
+                    continue
 
-            resultados.append({
-                "text": " ".join(linea["palabras"]),
-                "x0": linea["x0"],
-                "y0": linea["y0"],
-                "x1": linea["x1"],
-                "y1": linea["y1"],
-                "conf": sum(linea["conf"]) / len(linea["conf"]),
-                "imagen": indice
-            })
+                clave = (
+                    datos["block_num"][i],
+                    datos["par_num"][i],
+                    datos["line_num"][i]
+                )
+
+                left = datos["left"][i]
+                top = datos["top"][i]
+                width = datos["width"][i]
+                height = datos["height"][i]
+
+                if rotacion == 0:
+                    x0_px = left
+                    y0_px = top
+                    x1_px = left + width
+                    y1_px = top + height
+
+                elif rotacion == 90:
+                    x0_px = ancho_base - (top + height)
+                    y0_px = left
+                    x1_px = ancho_base - top
+                    y1_px = left + width
+
+                elif rotacion == 270:
+                    x0_px = top
+                    y0_px = alto_base - (left + width)
+                    x1_px = top + height
+                    y1_px = alto_base - left
+
+                else:
+                    continue
+
+                # Desplazar desde el recorte hasta la imagen original.
+                x0_px += origen_x
+                x1_px += origen_x
+                y0_px += origen_y
+                y1_px += origen_y
+
+                x0 = info["x0"] + x0_px / escala
+                y0 = info["y0"] + y0_px / escala
+                x1 = info["x0"] + x1_px / escala
+                y1 = info["y0"] + y1_px / escala
+
+                if clave not in lineas:
+                    lineas[clave] = {
+                        "palabras": [],
+                        "x0": x0,
+                        "y0": y0,
+                        "x1": x1,
+                        "y1": y1,
+                        "conf": []
+                    }
+
+                linea = lineas[clave]
+
+                linea["palabras"].append(texto)
+                linea["conf"].append(conf)
+
+                linea["x0"] = min(linea["x0"], x0)
+                linea["y0"] = min(linea["y0"], y0)
+                linea["x1"] = max(linea["x1"], x1)
+                linea["y1"] = max(linea["y1"], y1)
+
+            for linea in lineas.values():
+
+                resultados.append({
+                    "text": " ".join(linea["palabras"]),
+                    "x0": linea["x0"],
+                    "y0": linea["y0"],
+                    "x1": linea["x1"],
+                    "y1": linea["y1"],
+                    "conf": (
+                        sum(linea["conf"]) /
+                        len(linea["conf"])
+                    ),
+                    "imagen": indice,
+                    "rotacion": rotacion,
+                    "origen": "regional" if regional else "normal"
+                })
+
+
+        # --------------------------------------------------
+        # 1. OCR NORMAL
+        # --------------------------------------------------
+
+        for rotacion in rotaciones:
+
+            if rotacion == 0:
+                img = img_original
+
+            elif rotacion == 90:
+                img = img_original.transpose(
+                    Image.Transpose.ROTATE_90
+                )
+
+            elif rotacion == 270:
+                img = img_original.transpose(
+                    Image.Transpose.ROTATE_270
+                )
+
+            else:
+                continue
+
+            procesar_ocr(img, rotacion)
+
+        # --------------------------------------------------
+        # 2. OCR COMPLEMENTARIO DE REGIONES VERTICALES
+        # --------------------------------------------------
+
+        if detectar_vertical:
+
+            regiones = detectar_regiones_verticales(
+                img_original
+            )
+
+            print(f"\n[REGIONES VERTICALES] Imagen {indice}")
+            print(f"Dimensiones originales: {img_original.size}")
+            print(f"Regiones detectadas: {len(regiones)}")
+
+            for numero, region in enumerate(regiones, start=1):
+                recorte = region["imagen"]
+
+                print(
+                    f"  Región {numero}: "
+                    f"X={region['x0']}-{region['x1']} "
+                    f"Y={region['y0']}-{region['y1']} "
+                    f"Ancho={recorte.width} "
+                    f"Alto={recorte.height}"
+                )
+
+            for region in regiones:
+
+                recorte = region["imagen"]
+
+                for rotacion in (90, 270):
+
+                    if rotacion == 90:
+                        img_rotada = recorte.transpose(
+                            Image.Transpose.ROTATE_90
+                        )
+                    else:
+                        img_rotada = recorte.transpose(
+                            Image.Transpose.ROTATE_270
+                        )
+
+                    # Las coordenadas del OCR regional
+                    # se calculan sobre el recorte.
+                    procesar_ocr(
+                        img_rotada,
+                        rotacion,
+                        origen_x=region["x0"],
+                        origen_y=region["y0"],
+                        ancho_base=recorte.width,
+                        alto_base=recorte.height,
+                        regional=True
+                    )
 
     return sorted(
         resultados,
         key=lambda r: (r["y0"], r["x0"])
     )
+
 
 
 def _deduplicar_lineas_ocr(lineas):
@@ -545,6 +860,34 @@ def lineas_ocr_utiles(lineas, conf_minima=80, largo_minimo=4):
 
 
 
+def es_texto_publicitario(texto):
+    """
+    Identifica frases publicitarias y textos secundarios
+    que no deberían considerarse nombres de productos.
+    """
+
+    texto_normalizado = normalizar_ocr(texto).upper()
+
+    patrones = [
+        r"\bBENEFICIOS CLAVE\b",
+        r"\bTODO TIPO DE PIEL\b",
+        r"\bCUIDA Y SUAVIZA TU PIEL\b",
+        r"\bHIDRATACION INTENSIVA\b",
+        r"\bLARGA DURACION\b",
+        r"\bREMUEVE EL MAQUILLAJE\b",
+        r"\bSIN RESIDUOS\b",
+        r"\bA PRUEBA DE AGUA\b",
+        r"\bCONTROLA LA OLEOSIDAD\b",
+        r"\bINSTANTANEAMENTE\b",
+    ]
+
+    return any(
+        re.search(patron, texto_normalizado)
+        for patron in patrones
+    )
+
+
+
 def extraer_descripciones(pagina, conf_minima=40):
     """
     Extrae posibles descripciones de productos desde:
@@ -581,6 +924,10 @@ def extraer_descripciones(pagina, conf_minima=40):
                     continue
 
             texto_upper = texto.upper()
+            
+            # Descartar frases publicitarias y beneficios.
+            if es_texto_publicitario(texto):
+                continue
 
             # Descartar códigos.
             if re.search(
@@ -875,6 +1222,198 @@ def asociar_descripciones_imagenes(
 
 
 
+
+def puntuar_nombre_producto(descripcion):
+    """
+    Prioriza nombres comerciales frente a marcas,
+    ingredientes, beneficios y textos secundarios.
+    """
+
+    texto = descripcion.get("texto", "").strip()
+    normalizado = normalizar_ocr(texto).upper()
+
+    if not normalizado:
+        return -100
+
+    puntaje = 0
+
+    # Categorías y términos característicos de productos.
+    categorias = {
+        r"\bCREMA\b": 6,
+        r"\bGEL\b": 6,
+        r"\bLECHE\b": 6,
+        r"\bTONICO\b": 6,
+        r"\bMASCARILLA\b": 7,
+        r"\bTOALLIT(?:A|AS)?\b": 7,
+        r"\bFLUIDO\b": 6,
+        r"\bLOCION\b": 6,
+        r"\bSERUM\b": 6,
+        r"\bACEITE\b": 5,
+        r"\bJABON\b": 5,
+        r"\bSHAMPOO\b": 5,
+        r"\bACONDICIONADOR\b": 5,
+        r"\bDESMAQUILLANTE(?:S)?\b": 5,
+        r"\bMICELAR(?:ES)?\b": 4,
+        r"\bFACIAL\b": 3,
+        r"\bEXFOLIANTE\b": 4,
+        r"\bSKIN\b": 2,
+        r"\bBREATHE\b": 2,
+    }
+
+    for patron, valor in categorias.items():
+        if re.search(patron, normalizado):
+            puntaje += valor
+
+    # Premiar nombres con varias palabras.
+    palabras = normalizado.split()
+    puntaje += min(len(palabras), 6) * 0.5
+
+    # Premiar textos OCR de buena confianza.
+    confianza = descripcion.get("conf")
+
+    if confianza is not None:
+        puntaje += min(confianza, 100) / 25
+
+    # Penalizar contenido, ingredientes y textos secundarios.
+    secundarios = [
+        "CONTIENE",
+        "CONTENIDO",
+        "APTO PARA",
+        "TODO TIPO",
+        "PIEZAS",
+        "AYUDA A",
+        "HIDRATACION",
+        "BENEFICIOS",
+        "AGUA DE ROSAS",
+        "VITAMINA",
+        "ARGAN",
+        "CALCIO",
+        "PARA ROSTRO",
+        "PARA OJOS",
+        "QUEDA SUAVE",
+        "PIEL QUEDA",
+    ]
+
+    if any(palabra in normalizado for palabra in secundarios):
+        puntaje -= 10
+
+    # Penalizar números que suelen ser residuos de OCR.
+    numeros = re.findall(r"\b\d+\b", normalizado)
+
+    if numeros:
+        puntaje -= len(numeros) * 2
+
+    # Penalizar símbolos extraños.
+    simbolos = sum(
+        not caracter.isalnum() and not caracter.isspace()
+        for caracter in texto
+    )
+
+    puntaje -= simbolos * 1.5
+
+    # Penalizar textos demasiado cortos.
+    if len(palabras) == 1 and len(normalizado) < 5:
+        puntaje -= 2
+
+    return puntaje
+
+
+
+
+def limpiar_nombre_producto(texto):
+    """
+    Elimina conectores y residuos OCR al final del nombre.
+    No modifica el texto original de la descripción.
+    """
+
+    if not texto:
+        return ""
+
+    texto = re.sub(r"\s+", " ", texto).strip()
+
+    # Eliminar conectores incompletos al final.
+    texto = re.sub(
+        r"\s+(?:CO|CON)\s*[\W_]*$",
+        "",
+        texto,
+        flags=re.IGNORECASE
+    )
+
+    # Eliminar símbolos residuales al final.
+    texto = re.sub(r"[\s|)\]}]+$", "", texto)
+
+    return texto.strip()
+
+
+
+
+def reconstruir_nombre_producto(descripciones):
+    """
+    Reconstruye nombres comerciales a partir de fragmentos
+    asociados a una misma imagen.
+    """
+
+    if not descripciones:
+        return ""
+
+    textos = [
+        limpiar_nombre_producto(
+            descripcion.get("texto", "")
+        )
+        for descripcion in descripciones
+    ]
+
+    textos = [
+        texto for texto in textos
+        if texto
+    ]
+
+    # Caso: TOALLIT + DESMAQUILLANTES.
+    tiene_toallit = any(
+        re.search(r"\bTOALLIT(?:A|AS)?\b", texto, re.IGNORECASE)
+        for texto in textos
+    )
+
+    tiene_desmaquillantes = any(
+        re.search(r"\bDESMAQUILLANTES\b", texto, re.IGNORECASE)
+        for texto in textos
+    )
+
+    if tiene_toallit and tiene_desmaquillantes:
+        return "TOALLITAS DESMAQUILLANTES"
+
+    # Si no hay una combinación reconocida,
+    # conservar la selección original.
+    mejor = max(
+        descripciones,
+        key=puntuar_nombre_producto
+    ).get("texto", "")
+
+    return limpiar_nombre_producto(mejor)
+
+
+
+def diagnosticar_puntuaciones(descripciones):
+    """Muestra cómo se puntúa cada descripción de un producto."""
+
+    ordenadas = sorted(
+        descripciones,
+        key=puntuar_nombre_producto,
+        reverse=True
+    )
+
+    for descripcion in ordenadas:
+        texto = descripcion.get("texto", "").strip()
+        puntaje = puntuar_nombre_producto(descripcion)
+
+        print(
+            f"  {puntaje:6.2f} | "
+            f"{descripcion.get('fuente', ''):5} | "
+            f"{texto}"
+        )
+
+
+
 def construir_productos_iniciales(resultado_asociacion):
     """
     Construye registros iniciales a partir de las asociaciones
@@ -915,9 +1454,12 @@ def construir_productos_iniciales(resultado_asociacion):
 
         if not textos:
             continue
+        
+        print("\nPUNTUACIONES DEL PRODUCTO:")
+        diagnosticar_puntuaciones(descripciones)
 
-        # El texto más largo será el nombre inicial.
-        nombre = max(textos, key=len)
+        # Elegir el texto que mejor representa el nombre comercial.
+        nombre = reconstruir_nombre_producto(descripciones)
 
         productos.append({
             "nombre": nombre,
@@ -1277,6 +1819,233 @@ def descripcion_ocr_por_posicion(pagina, x_codigo):
 
 
 
+def completar_productos_sin_imagen(
+    productos,
+    codigos,
+    precios,
+    presentaciones,
+    distancia_x_maxima=120
+):
+    """
+    Crea productos independientes a partir de códigos
+    que no pudieron asociarse a productos existentes.
+
+    Recupera precios y presentaciones pendientes
+    utilizando la alineación horizontal de las columnas.
+    """
+
+    # --------------------------------------------------
+    # 1. IDENTIFICAR CÓDIGOS YA ASIGNADOS
+    # --------------------------------------------------
+
+    codigos_asignados = {
+        producto.get("codigo")
+        for producto in productos
+        if producto.get("codigo") is not None
+    }
+
+    codigos_pendientes = [
+        codigo
+        for codigo in codigos
+        if codigo["valor"] not in codigos_asignados
+    ]
+
+    # --------------------------------------------------
+    # 2. IDENTIFICAR PRECIOS PENDIENTES
+    # --------------------------------------------------
+
+    precios_asignados = {
+        producto.get("precio")
+        for producto in productos
+        if producto.get("precio") is not None
+    }
+
+    precios_pendientes = [
+        precio
+        for precio in precios
+        if precio["valor"] not in precios_asignados
+    ]
+
+    # --------------------------------------------------
+    # 3. CREAR PRODUCTOS SIN IMAGEN
+    # --------------------------------------------------
+
+    for codigo in codigos_pendientes:
+
+        x = (
+            codigo["x0"] + codigo["x1"]
+        ) / 2
+
+        y = (
+            codigo["y0"] + codigo["y1"]
+        ) / 2
+
+        producto = {
+            "nombre": "",
+            "descripcion": "",
+            "x": x,
+            "y": y,
+            "presentacion": None,
+            "codigo": codigo["valor"],
+            "precio": None,
+            "oferta": None,
+            "imagen": None
+        }
+
+        # Buscar un precio pendiente en la misma columna.
+        opciones = []
+
+        for precio in precios_pendientes:
+
+            centro_x = (
+                precio["x0"] + precio["x1"]
+            ) / 2
+
+            dx = abs(centro_x - x)
+
+            if dx <= distancia_x_maxima:
+                opciones.append({
+                    "elemento": precio,
+                    "distancia": dx
+                })
+
+        opciones.sort(
+            key=lambda opcion: opcion["distancia"]
+        )
+
+        if opciones:
+
+            if (
+                len(opciones) == 1
+                or opciones[1]["distancia"]
+                - opciones[0]["distancia"] >= 15
+            ):
+                precio_elegido = opciones[0]["elemento"]
+
+                producto["precio"] = precio_elegido["valor"]
+
+                precios_pendientes.remove(precio_elegido)
+
+        productos.append(producto)
+
+    # --------------------------------------------------
+    # 4. RECUPERAR PRESENTACIONES PENDIENTES
+    # --------------------------------------------------
+
+    productos_sin_presentacion = [
+        producto
+        for producto in productos
+        if producto.get("presentacion") is None
+    ]
+
+    opciones_globales = []
+
+    for producto in productos_sin_presentacion:
+
+        for presentacion in presentaciones:
+
+            centro_x = (
+                presentacion["x0"] + presentacion["x1"]
+            ) / 2
+
+            dx = abs(centro_x - producto["x"])
+
+            if dx <= distancia_x_maxima:
+
+                opciones_globales.append({
+                    "producto": producto,
+                    "presentacion": presentacion,
+                    "distancia": dx
+                })
+
+    # Priorizar las asociaciones horizontalmente más cercanas.
+    opciones_globales.sort(
+        key=lambda opcion: opcion["distancia"]
+    )
+
+    productos_utilizados = set()
+    presentaciones_utilizadas = set()
+
+    for opcion in opciones_globales:
+
+        producto_id = id(opcion["producto"])
+        presentacion_id = id(opcion["presentacion"])
+
+        if producto_id in productos_utilizados:
+            continue
+
+        if presentacion_id in presentaciones_utilizadas:
+            continue
+
+        producto = opcion["producto"]
+
+        if producto.get("presentacion") is not None:
+            continue
+
+        producto["presentacion"] = opcion["presentacion"]["valor"]
+
+        productos_utilizados.add(producto_id)
+        presentaciones_utilizadas.add(presentacion_id)
+
+    # --------------------------------------------------
+    # 5. PRESENTACIÓN COMPARTIDA ENTRE DOS PRODUCTOS
+    # --------------------------------------------------
+
+    productos_sin_presentacion = [
+        producto
+        for producto in productos
+        if producto.get("presentacion") is None
+    ]
+
+    # Caso especial: una única presentación ubicada
+    # entre exactamente dos productos.
+    if (
+        len(presentaciones) == 1
+        and len(productos_sin_presentacion) == 2
+    ):
+        presentacion = presentaciones[0]
+
+        centro_x = (
+            presentacion["x0"] + presentacion["x1"]
+        ) / 2
+
+        producto_izquierdo, producto_derecho = sorted(
+            productos_sin_presentacion,
+            key=lambda producto: producto["x"]
+        )
+
+        punto_medio = (
+            producto_izquierdo["x"]
+            + producto_derecho["x"]
+        ) / 2
+
+        distancia_izquierda = abs(
+            centro_x - producto_izquierdo["x"]
+        )
+
+        distancia_derecha = abs(
+            centro_x - producto_derecho["x"]
+        )
+
+        distancia_medio = abs(
+            centro_x - punto_medio
+        )
+
+        if (
+            distancia_izquierda <= 220
+            and distancia_derecha <= 220
+            and distancia_medio <= 35
+            and abs(
+                distancia_izquierda - distancia_derecha
+            ) <= 35
+        ):
+            producto_izquierdo["presentacion"] = presentacion["valor"]
+            producto_derecho["presentacion"] = presentacion["valor"]
+
+    return productos
+
+
+
 def extraer_productos_pagina(pagina):
     """
     Coordina la extracción de productos de una página PDF.
@@ -1483,6 +2252,14 @@ def extraer_productos_pagina(pagina):
         presentaciones,
         ofertas
     )
+
+    productos = completar_productos_sin_imagen(
+        productos,
+        codigos,
+        precios,
+        presentaciones
+    )
+
 
     # --------------------------------------------------
     # 9. DEVOLVER RESULTADO

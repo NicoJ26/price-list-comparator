@@ -23,9 +23,9 @@ PAGINA_FINAL = 35
 
 def probar_ocr_imagen(pagina_numero):
 
-    print("\n" + "=" * 60)
-    print(f"PRUEBA OCR DE IMAGEN - PÁGINA {pagina_numero}")
-    print("=" * 60)
+    #print("\n" + "=" * 60)
+    #print(f"PRUEBA OCR DE IMAGEN - PÁGINA {pagina_numero}")
+    #print("=" * 60)
 
     # Abrir PDF
     documento = fitz.open(PDF_PATH)
