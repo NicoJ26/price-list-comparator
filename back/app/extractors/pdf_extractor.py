@@ -1,4 +1,3 @@
-
 import pymupdf as fitz
 import pdfplumber
 import pytesseract

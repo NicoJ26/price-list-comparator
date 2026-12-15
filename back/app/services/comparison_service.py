@@ -30,30 +30,108 @@ def _normalizar_codigo(codigo) -> Optional[str]:
     return codigo or None
 
 
+
 def parse_precio(valor) -> Optional[float]:
-    """Acepta '$ 1.250,50', '1250.5', '1,250.50', 'ARS 980', etc. Devuelve None si no es un precio."""
+    """
+    Convierte precios con formatos argentinos e internacionales.
+
+    Ejemplos:
+    398.70      -> 398.70
+    42,073.00   -> 42073.00
+    3,148.858   -> 3148.858
+    239.083     -> 239.083
+    269.999     -> 269.999
+    1.250,50    -> 1250.50
+    1,250.50    -> 1250.50
+    """
+
     if valor is None:
         return None
-    s = re.sub(r"(?i)\s|\$|ars|usd|u\$s|€", "", str(valor))
-    if not re.fullmatch(r"-?[\d.,]+", s) or not re.search(r"\d", s):
+
+    s = re.sub(
+        r"(?i)\s|\$|ars|usd|u\$s|€",
+        "",
+        str(valor)
+    )
+
+    if not re.fullmatch(r"-?[\d.,]+", s):
         return None
+
+    if not re.search(r"\d", s):
+        return None
+
     if "," in s and "." in s:
-        if s.rfind(",") > s.rfind("."):          # 1.250,50
+
+        # El último separador determina el decimal.
+        if s.rfind(",") > s.rfind("."):
+            # Formato argentino: 1.250,50
             s = s.replace(".", "").replace(",", ".")
-        else:                                     # 1,250.50
+        else:
+            # Formato internacional: 1,250.50
             s = s.replace(",", "")
+
     elif "," in s:
-        s = s.replace(",", ".") if re.search(r",\d{1,2}$", s) else s.replace(",", "")
-    elif "." in s and not re.search(r"\.\d{1,2}$", s):   # 1.250
-        s = s.replace(".", "")
+
+        # Una coma con 1 a 3 dígitos finales se interpreta
+        # como decimal si no hay otros separadores.
+        partes = s.rsplit(",", 1)
+
+        if len(partes[1]) in (1, 2, 3):
+            s = s.replace(",", ".")
+        else:
+            s = s.replace(",", "")
+
+    # Si solamente hay puntos, se conservan como decimales.
+
     try:
         return float(s)
     except ValueError:
         return None
 
 
+
 def _celda(valor) -> str:
     return re.sub(r"\s+", " ", str(valor or "")).strip()
+
+
+def extraer_presentacion(descripcion: str) -> Optional[str]:
+    """
+    Detecta presentaciones habituales dentro de la descripción.
+    No modifica ni elimina información de la descripción original.
+    """
+
+    if not descripcion:
+        return None
+
+    texto = _celda(descripcion).upper()
+
+    patrones = [
+        # Ejemplos: X 500 ML, X 250 GR, X 1 KG
+        r"\b(?:X\s*)?\d+(?:[.,]\d+)?\s*(?:ML|CC|L|LT|GR|G|KG|MG)\b",
+
+        # Ejemplos: X 500, X 20, X 10V
+        r"\bX\s*\d+(?:[.,]\d+)?\s*[A-Z]*\b",
+
+        # Ejemplos: 10 X 10, 20 X 5
+        r"\b\d+\s*X\s*\d+\b",
+
+        # Ejemplos: PACK X 20, CAJA X 12
+        r"\b(?:PACK|CAJA|BLISTER|TIRA|SET)\s*X?\s*\d+\b",
+    ]
+
+    encontrados = []
+
+    for patron in patrones:
+        for coincidencia in re.finditer(patron, texto):
+            valor = coincidencia.group(0).strip()
+
+            if valor not in encontrados:
+                encontrados.append(valor)
+
+    if not encontrados:
+        return None
+
+    return " / ".join(encontrados)
 
 
 
@@ -134,13 +212,66 @@ def normalizar_descripcion(descripcion: str) -> str:
     return texto.strip()
 
 
-def normalizar_presentacion(presentacion: str) -> str:
-    """Normaliza el formato de presentación sin cambiar su significado."""
+def normalizar_presentacion(presentacion):
+    """
+    Normaliza presentaciones para poder compararlas.
 
-    texto = normalizar_descripcion(presentacion)
+    Ejemplos:
+    500 ML  -> 500 ml
+    500 CC  -> 500 ml
+    1 L     -> 1000 ml
+    1 LT    -> 1000 ml
+    500 GR  -> 500 g
+    500 G   -> 500 g
+    1 KG    -> 1000 g
+    1000 MG -> 1 g
+    X 12    -> x 12
+    """
 
-    # Unificar espacios entre cantidad y unidad.
-    texto = re.sub(r"(\d)\s+(ml|kg|mg|g|l)\b", r"\1 \2", texto)
+    if not presentacion:
+        return None
+
+    texto = str(presentacion).upper().strip()
+    texto = texto.replace(",", ".")
+    texto = re.sub(r"\s+", " ", texto)
+
+    # Normalizar volumen y peso.
+    patron = (
+        r"(?<![A-Z0-9])"
+        r"(X\s*)?"
+        r"(\d+(?:\.\d+)?)\s*"
+        r"(ML|CC|LT|L|GR|G|KG|MG)"
+        r"\b"
+    )
+
+    factores = {
+        "ML": ("ml", 1),
+        "CC": ("ml", 1),
+        "L": ("ml", 1000),
+        "LT": ("ml", 1000),
+        "G": ("g", 1),
+        "GR": ("g", 1),
+        "KG": ("g", 1000),
+        "MG": ("g", 0.001),
+    }
+
+    def reemplazar(match):
+        prefijo = "x " if match.group(1) else ""
+        cantidad = float(match.group(2))
+        unidad_original = match.group(3)
+
+        unidad_final, factor = factores[unidad_original]
+        cantidad_final = cantidad * factor
+
+        # Evitar decimales innecesarios.
+        cantidad_texto = f"{cantidad_final:.10f}".rstrip("0").rstrip(".")
+
+        return f"{prefijo}{cantidad_texto} {unidad_final}"
+
+    texto = re.sub(patron, reemplazar, texto)
+
+    # Normalizar espacios y formato de cantidades.
+    texto = re.sub(r"\s+", " ", texto).strip().lower()
 
     return texto
 
@@ -246,11 +377,13 @@ def _items_desde_texto(texto: str) -> list[dict]:
 
 
 
+
 def _items_desde_bloques_pdf(extraccion: dict) -> list[dict]:
     """
     Extrae productos de bloques nativos de PyMuPDF.
     Separa las columnas y obtiene exclusivamente el precio de Lista 6.
     """
+
     items = []
 
     for pagina in extraccion.get("pages", []):
@@ -259,7 +392,6 @@ def _items_desde_bloques_pdf(extraccion: dict) -> list[dict]:
         if not bloques:
             continue
 
-        # Separar las dos columnas por su coordenada horizontal.
         columna_izquierda = []
         columna_derecha = []
 
@@ -271,11 +403,11 @@ def _items_desde_bloques_pdf(extraccion: dict) -> list[dict]:
             else:
                 columna_derecha.append(bloque)
 
-        # Procesar cada columna independientemente.
         for columna in (columna_izquierda, columna_derecha):
             columna.sort(key=lambda b: b.get("y0", 0))
 
             for bloque in columna:
+
                 lineas = [
                     linea.strip()
                     for linea in bloque.get("text", "").splitlines()
@@ -285,31 +417,38 @@ def _items_desde_bloques_pdf(extraccion: dict) -> list[dict]:
                 if len(lineas) < 4:
                     continue
 
-                # El primer renglón debe ser un código numérico.
                 codigo = lineas[0]
 
                 if not re.fullmatch(r"\d{1,6}", codigo):
                     continue
 
-                # Los dos últimos renglones son Lista 6 y Lista 15.
-                precio_lista_6 = parse_precio(lineas[-2])
+                # Lista 6 y Lista 15.
+                precio_texto = lineas[-2]
+                precio_lista_6 = parse_precio(precio_texto)
 
                 if precio_lista_6 is None:
                     continue
 
-                # La descripción puede ocupar varias líneas.
                 descripcion = " ".join(lineas[1:-2]).strip()
 
                 if not descripcion:
                     continue
 
+                presentacion = extraer_presentacion(descripcion)
+
                 items.append({
                     "codigo": codigo,
                     "descripcion": descripcion,
-                    "precio": precio_lista_6
+                    "presentacion": presentacion,
+                    "precio": precio_lista_6,
+                    "precio_original": precio_texto,
+                    "pagina": pagina.get("page"),
+                    "origen": "bloques_pdf",
+                    "requiere_revision": False
                 })
 
     return items
+
 
 
 """Funcion para asociar y reconocer productos por imagenes dando posibles candidatos"""
@@ -730,10 +869,134 @@ def _items_desde_ocr(extraccion: dict) -> list[dict]:
     return items
 
 
+def _items_desde_ia(extraccion: dict) -> list[dict]:
+    """
+    Recupera los productos detectados por IA desde la lista raíz
+    extraccion["productos"].
+
+    Admite productos con nombre, descripción, código,
+    presentación y precio.
+    """
+
+    productos = extraccion.get("productos", [])
+
+    if not isinstance(productos, list):
+        return []
+
+    items = []
+
+    for producto in productos:
+
+        if not isinstance(producto, dict):
+            continue
+
+        precio = parse_precio(producto.get("precio"))
+
+        if precio is None:
+            continue
+
+        codigo = producto.get("codigo")
+
+        descripcion = (
+            producto.get("descripcion")
+            or producto.get("nombre")
+            or codigo
+            or ""
+        )
+
+        descripcion = _celda(descripcion)
+
+        presentacion = _celda(
+            producto.get("presentacion", "")
+        )
+
+        if not codigo and not descripcion:
+            continue
+
+        items.append({
+            "codigo": codigo or None,
+            "descripcion": descripcion,
+            "nombre": _celda(producto.get("nombre", "")),
+            "presentacion": presentacion or None,
+            "precio": precio,
+            "pagina": producto.get("pagina"),
+            "origen": producto.get("origen") or "ia",
+            "confianza": producto.get("confianza"),
+            "requiere_revision": bool(
+                producto.get("requiere_revision", False)
+            )
+        })
+
+    return items
+
+
+def _deduplicar_items(items: list[dict]) -> list[dict]:
+    """
+    Elimina registros exactamente repetidos sin fusionar
+    productos diferentes que tengan el mismo código o precio.
+    """
+
+    resultado = []
+    posiciones = {}
+
+    for item in items:
+
+        codigo = _normalizar_codigo(item.get("codigo"))
+        descripcion = _normalizar_texto(
+            item.get("descripcion") or item.get("nombre") or ""
+        )
+        presentacion = _normalizar_texto(
+            item.get("presentacion") or ""
+        )
+        precio = parse_precio(item.get("precio"))
+        pagina = item.get("pagina")
+
+        # La página permite conservar apariciones legítimas
+        # del mismo producto en distintas páginas.
+        if codigo:
+            clave = (
+                pagina,
+                codigo,
+                precio,
+                descripcion,
+                presentacion
+            )
+        else:
+            clave = (
+                pagina,
+                descripcion,
+                presentacion,
+                precio
+            )
+
+        if clave not in posiciones:
+            posiciones[clave] = len(resultado)
+            resultado.append(item)
+            continue
+
+        # Si el registro repetido aporta datos adicionales,
+        # completar el primero sin sobrescribir información.
+        existente = resultado[posiciones[clave]]
+
+        for campo, valor in item.items():
+            if valor not in (None, "") and existente.get(campo) in (None, ""):
+                existente[campo] = valor
+
+    return resultado
+
+
 def extraer_items(extraccion: dict) -> tuple[list[dict], str]:
+
     print("[DEBUG] Se ejecuto extraer_items()", flush=True)
 
     paginas = extraccion.get("pages", [])
+
+    # --------------------------------------------------------
+    # 1. EXTRAER RESULTADOS TRADICIONALES
+    # --------------------------------------------------------
+
+    items_tradicionales = []
+    origen_tradicional = "sin_resultados"
 
     tiene_ocr = any(
         pagina.get("extraction_method") == "ocr"
@@ -741,79 +1004,114 @@ def extraer_items(extraccion: dict) -> tuple[list[dict], str]:
     )
 
     if tiene_ocr:
+
+        print("[DEBUG] Intentando extraer mediante OCR", flush=True)
+
         items_ocr = _items_desde_ocr(extraccion)
+
         if items_ocr:
-            return items_ocr, "ocr"
+            items_tradicionales = items_ocr
+            origen_tradicional = "ocr"
 
-    print("[DEBUG] Intentando extraer mediante tablas", flush=True)
+    # Si OCR no produjo resultados, intentar tablas.
+    if not items_tradicionales:
 
-    items_tablas = _items_desde_tablas(
-        extraccion.get("tables") or []
-    )
+        print("[DEBUG] Intentando extraer mediante tablas", flush=True)
 
-    print("[DEBUG] Analizando estructura de catálogo", flush=True)
+        items_tablas = _items_desde_tablas(
+            extraccion.get("tables") or []
+        )
 
-    candidatos_catalogo = _items_desde_catalogo(extraccion)
+        if items_tablas:
+            items_tradicionales = items_tablas
+            origen_tradicional = "tablas"
 
-    print(
-        "[DEBUG] Páginas analizadas como catálogo:",
-        len(candidatos_catalogo),
-        flush=True
-    )
+    # Si no hay resultados, intentar bloques PDF.
+    if not items_tradicionales:
 
-    print("[DEBUG] Asociando productos del catálogo", flush=True)
+        print("[DEBUG] Intentando extraer mediante bloques PDF", flush=True)
 
-    productos_catalogo = _asociar_productos_catalogo(extraccion)
+        items_bloques = _items_desde_bloques_pdf(extraccion)
 
-    print(
-        "[DEBUG] Productos asociados:",
-        len(productos_catalogo),
-        flush=True
-    )
+        if items_bloques:
+            items_tradicionales = items_bloques
+            origen_tradicional = "bloques_pdf"
 
-    for producto in productos_catalogo:
+    # Último recurso tradicional: asociación visual del catálogo.
+    if not items_tradicionales:
+
+        print("[DEBUG] Intentando extraer mediante catálogo tradicional", flush=True)
+
+        candidatos_catalogo = _items_desde_catalogo(extraccion)
+
         print(
-            "[PRODUCTO CATALOGO]",
-            producto["descripcion"],
-            "| Precio:",
-            producto["precio"],
-            "| Página:",
-            producto["pagina"],
+            "[DEBUG] Páginas analizadas como catálogo:",
+            len(candidatos_catalogo),
             flush=True
         )
 
-    print("[DEBUG] Productos tablas:", len(items_tablas), flush=True)
+        productos_catalogo = _asociar_productos_catalogo(extraccion)
 
-    if items_tablas:
-        return items_tablas, "tablas"
-
-    print("[DEBUG] Intentando extraer mediante bloques PDF", flush=True)
-
-    items = _items_desde_bloques_pdf(extraccion)
-
-
-    print("[DEBUG] Productos bloques PDF:", len(items), flush=True)
-
-    for item in items:
-        if "ACTRON" in item["descripcion"].upper():
-            print("[DEBUG ACTRON]", item, flush=True)
-
-    # Si se encontraron productos mediante bloques PDF,
-    # conservar el método tradicional.
-    if items:
-        return items, "bloques_pdf"
-
-    # Si no hay productos tradicionales, utilizar el catálogo.
-    if productos_catalogo:
         print(
-            "[DEBUG] Utilizando productos del catálogo:",
+            "[DEBUG] Productos asociados:",
             len(productos_catalogo),
             flush=True
         )
 
-        return productos_catalogo, "catalogo"
+        if productos_catalogo:
+            items_tradicionales = productos_catalogo
+            origen_tradicional = "catalogo"
 
-    return [], "sin_resultados"
+    # --------------------------------------------------------
+    # 2. RECUPERAR RESULTADOS DE IA
+    # --------------------------------------------------------
+
+    print("[DEBUG] Recuperando productos de IA", flush=True)
+
+    items_ia = _items_desde_ia(extraccion)
+
+    print(
+        "[DEBUG] Productos tradicionales:",
+        len(items_tradicionales),
+        flush=True
+    )
+
+    print(
+        "[DEBUG] Productos IA:",
+        len(items_ia),
+        flush=True
+    )
+
+    # --------------------------------------------------------
+    # 3. UNIFICAR AMBOS EXTRACTORES
+    # --------------------------------------------------------
+
+    items_finales = (
+        items_tradicionales
+        + items_ia
+    )
+
+    items_finales = _deduplicar_items(items_finales)
+
+    print(
+        "[DEBUG] Productos totales después de unificar:",
+        len(items_finales),
+        flush=True
+    )
+
+    if items_tradicionales and items_ia:
+        origen_final = "mixto"
+
+    elif items_ia:
+        origen_final = "ia"
+
+    elif items_tradicionales:
+        origen_final = origen_tradicional
+
+    else:
+        origen_final = "sin_resultados"
+
+    return items_finales, origen_final
 
 
 
@@ -824,29 +1122,73 @@ class Item:
     descripcion: str
     precio: float
     clave: str
+    presentacion: Optional[str] = None
     origen: Optional[str] = None
     confianza: Optional[float] = None
     requiere_revision: bool = False
 
 
-
 def _a_item(raw: dict) -> Optional[Item]:
-    precio = raw.get("precio")
+
+    precio = parse_precio(raw.get("precio"))
 
     if precio is None:
         return None
 
-    descripcion = str(raw.get("descripcion", "")).strip()
+    codigo = _normalizar_codigo(raw.get("codigo"))
+
+    descripcion = (
+        raw.get("descripcion")
+        or raw.get("nombre")
+        or codigo
+        or ""
+    )
+
+    descripcion = _celda(descripcion)
+
+    presentacion = _celda(
+        raw.get("presentacion", "")
+    )
+
+    if not presentacion:
+        presentacion = extraer_presentacion(descripcion) or ""
 
     return Item(
-        codigo=_normalizar_codigo(raw.get("codigo")),
+        codigo=codigo,
         descripcion=descripcion,
-        precio=float(precio),
+        precio=precio,
         clave=_normalizar_texto(descripcion),
+        presentacion=presentacion or None,
         origen=raw.get("origen"),
         confianza=raw.get("confianza"),
-        requiere_revision=bool(raw.get("requiere_revision", False))
+        requiere_revision=bool(
+            raw.get("requiere_revision", False)
+        )
     )
+
+
+
+def _presentaciones_compatibles(a: Item, b: Item) -> bool:
+    """
+    Dos productos son compatibles si sus presentaciones coinciden
+    después de normalizar las unidades.
+
+    Si uno tiene presentación y el otro no, no se consideran
+    automáticamente el mismo producto.
+    """
+
+    presentacion_a = normalizar_presentacion(a.presentacion or "")
+    presentacion_b = normalizar_presentacion(b.presentacion or "")
+
+    # Ninguno tiene presentación: se permite comparar.
+    if not presentacion_a and not presentacion_b:
+        return True
+
+    # Solo uno tiene presentación: no se emparejan.
+    if not presentacion_a or not presentacion_b:
+        return False
+
+    return presentacion_a == presentacion_b
 
 
 
@@ -866,6 +1208,8 @@ def _diferencia(a: Item, b: Item, criterio: str, similitud: float) -> dict:
         "codigo": a.codigo or b.codigo,
         "descripcion_a": a.descripcion,
         "descripcion_b": b.descripcion,
+        "presentacion_a": a.presentacion,
+        "presentacion_b": b.presentacion,
         "precio_a": a.precio,
         "precio_b": b.precio,
         "diferencia": dif,
@@ -882,7 +1226,8 @@ def _diferencia(a: Item, b: Item, criterio: str, similitud: float) -> dict:
 
 
 def comparar_listas(lista_a: list[dict], lista_b: list[dict]) -> dict:
-    """A = lista base (la anterior / un proveedor), B = lista nueva (la otra)."""
+    """A = lista base; B = lista nueva."""
+
     items_a = [i for i in map(_a_item, lista_a) if i]
     items_b = [i for i in map(_a_item, lista_b) if i]
 
@@ -890,42 +1235,100 @@ def comparar_listas(lista_a: list[dict], lista_b: list[dict]) -> dict:
     usados_b: set[int] = set()
     coincidencias: list[dict] = []
 
-    # 1) Por código exacto
-    por_codigo_b: dict[str, int] = {}
-    for ib, it in enumerate(items_b):
-        if it.codigo and it.codigo not in por_codigo_b:
-            por_codigo_b[it.codigo] = ib
+    # 1) Buscar coincidencias por código y presentación.
+    por_codigo_b: dict[str, list[int]] = {}
+
+    for ib, item in enumerate(items_b):
+        if item.codigo:
+            por_codigo_b.setdefault(item.codigo, []).append(ib)
 
     for ia, a in enumerate(items_a):
-        ib = por_codigo_b.get(a.codigo) if a.codigo else None
-        if ib is not None and ib not in usados_b:
-            usados_a.add(ia)
-            usados_b.add(ib)
-            coincidencias.append(_diferencia(a, items_b[ib], "codigo", 100))
 
-    # 2) El resto, por similitud de descripción
-    pendientes_b = {i: it.clave for i, it in enumerate(items_b) if i not in usados_b and it.clave}
-    for ia, a in enumerate(items_a):
-        if ia in usados_a or not a.clave or not pendientes_b:
+        if not a.codigo:
             continue
-        
-        res = process.extractOne(a.clave, pendientes_b, scorer=fuzz.token_sort_ratio,
-                                 score_cutoff=UMBRAL_SIMILITUD)
-        if res:
-            _, score, ib = res
+
+        candidatos = por_codigo_b.get(a.codigo, [])
+
+        for ib in candidatos:
+
+            if ib in usados_b:
+                continue
+
+            b = items_b[ib]
+
+            if not _presentaciones_compatibles(a, b):
+                continue
+
             usados_a.add(ia)
             usados_b.add(ib)
-            del pendientes_b[ib]
-            coincidencias.append(_diferencia(a, items_b[ib], "descripcion", score))
+
+            coincidencias.append(
+                _diferencia(a, b, "codigo", 100)
+            )
+
+            break
+
+    # 2) Buscar los productos restantes por descripción,
+    # pero solamente entre presentaciones compatibles.
+    for ia, a in enumerate(items_a):
+
+        if ia in usados_a or not a.clave:
+            continue
+
+        pendientes_compatibles = {
+            ib: b.clave
+            for ib, b in enumerate(items_b)
+            if ib not in usados_b
+            and b.clave
+            and _presentaciones_compatibles(a, b)
+        }
+
+        if not pendientes_compatibles:
+            continue
+
+        resultado = process.extractOne(
+            a.clave,
+            pendientes_compatibles,
+            scorer=fuzz.token_sort_ratio,
+            score_cutoff=UMBRAL_SIMILITUD
+        )
+
+        if resultado:
+
+            _, score, ib = resultado
+
+            b = items_b[ib]
+
+            usados_a.add(ia)
+            usados_b.add(ib)
+
+            coincidencias.append(
+                _diferencia(a, b, "descripcion", score)
+            )
 
     def sin_clave(items, usados):
-        return [{k: v for k, v in asdict(it).items() if k != "clave"}
-                for i, it in enumerate(items) if i not in usados]
+        return [
+            {
+                k: v
+                for k, v in asdict(item).items()
+                if k != "clave"
+            }
+            for i, item in enumerate(items)
+            if i not in usados
+        ]
 
-    solo_a, solo_b = sin_clave(items_a, usados_a), sin_clave(items_b, usados_b)
+    solo_a = sin_clave(items_a, usados_a)
+    solo_b = sin_clave(items_b, usados_b)
 
-    con_cambio = [c for c in coincidencias if c["estado"] != "igual"]
-    con_cambio.sort(key=lambda c: abs(c["variacion_pct"] or 0), reverse=True)
+    con_cambio = [
+        c for c in coincidencias
+        if c["estado"] != "igual"
+    ]
+
+    con_cambio.sort(
+        key=lambda c: abs(c["variacion_pct"] or 0),
+        reverse=True
+    )
 
     return {
         "resumen": {
@@ -933,14 +1336,20 @@ def comparar_listas(lista_a: list[dict], lista_b: list[dict]) -> dict:
             "total_b": len(items_b),
             "coincidencias": len(coincidencias),
             "con_cambio_de_precio": len(con_cambio),
-            "suben": sum(1 for c in con_cambio if c["estado"] == "subio"),
-            "bajan": sum(1 for c in con_cambio if c["estado"] == "bajo"),
+            "suben": sum(
+                1 for c in con_cambio
+                if c["estado"] == "subio"
+            ),
+            "bajan": sum(
+                1 for c in con_cambio
+                if c["estado"] == "bajo"
+            ),
             "sin_cambio": len(coincidencias) - len(con_cambio),
             "solo_en_a": len(solo_a),
             "solo_en_b": len(solo_b),
         },
-        "cambios": con_cambio,          # solo los que cambiaron, de mayor a menor variación
-        "coincidencias": coincidencias, # todos los emparejados (incluye los iguales)
+        "cambios": con_cambio,
+        "coincidencias": coincidencias,
         "solo_en_a": solo_a,
         "solo_en_b": solo_b,
     }

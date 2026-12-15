@@ -5,7 +5,7 @@ import urllib.error
 import urllib.request
 import time
 import pymupdf
-
+import re
 
 # ============================================================
 # CONFIGURACIÓN
@@ -516,6 +516,21 @@ def normalizar_producto_ia(producto, numero_pagina):
     utilizado por el extractor tradicional.
     """
 
+    def normalizar_codigo(codigo):
+
+        if not codigo:
+            return None
+
+        codigo = str(codigo).strip()
+
+        codigo = re.sub(
+            r"(?i)^\s*COD(?:IGO)?\.?\s*[:#-]?\s*",
+            "",
+            codigo
+        )
+
+        return codigo.strip()
+
     descripcion = producto.get("descripcion")
 
     if not isinstance(descripcion, str):
@@ -559,7 +574,7 @@ def normalizar_producto_ia(producto, numero_pagina):
         "x": None,
         "y": None,
         "presentacion": presentacion,
-        "codigo": codigo,
+        "codigo": normalizar_codigo(codigo),
         "precio": precio,
         "precio_texto": precio_texto,
         "precio_compartido": precio_compartido,

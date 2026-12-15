@@ -172,6 +172,7 @@ def clasificar_pagina(page, numero):
         puntaje += 1
         motivos.append("texto_suficiente")
 
+
     # --------------------------------------------------------
     # CLASIFICACIÓN
     # --------------------------------------------------------
@@ -180,12 +181,22 @@ def clasificar_pagina(page, numero):
 
         clasificacion = "TRADICIONAL_SIN_IMAGENES"
 
+    # Catálogo visual con varios productos y precio compartido.
+    # Ejemplo: dos productos, dos códigos, dos imágenes y un precio.
+    elif (
+        cantidad_codigos >= 2
+        and cantidad_precios >= 1
+        and cantidad_imagenes >= 2
+    ):
+        clasificacion = "CATALOGO_CANDIDATO_IA"
+        motivos.append("varios_productos_con_precio_compartido")
+
+    # Catálogo con varios códigos y precios.
     elif (
         cantidad_codigos >= 2
         and cantidad_precios >= 2
         and puntaje >= 8
     ):
-
         clasificacion = "CATALOGO_CANDIDATO_IA"
 
     elif (
@@ -196,7 +207,6 @@ def clasificar_pagina(page, numero):
             or proporcion_imagenes >= 0.03
         )
     ):
-
         clasificacion = "CATALOGO_CANDIDATO_IA"
         motivos.append("varios_codigos_con_imagenes")
 
@@ -206,7 +216,6 @@ def clasificar_pagina(page, numero):
         and cantidad_presentaciones >= 1
         and proporcion_imagenes >= 0.08
     ):
-
         clasificacion = "CATALOGO_CANDIDATO_IA"
 
     elif (
@@ -215,7 +224,6 @@ def clasificar_pagina(page, numero):
         and cantidad_presentaciones == 0
         and cantidad_publicidad > 0
     ):
-
         clasificacion = "PUBLICIDAD_TRADICIONAL"
 
     elif (
@@ -223,7 +231,6 @@ def clasificar_pagina(page, numero):
         and cantidad_presentaciones == 0
         and cantidad_precios <= 1
     ):
-
         clasificacion = "PUBLICIDAD_O_CONTENIDO_VISUAL"
 
     else:
@@ -231,22 +238,23 @@ def clasificar_pagina(page, numero):
         clasificacion = "DUDOSO_TRADICIONAL"
 
     return {
-        "pagina": numero,
-        "clasificacion": clasificacion,
-        "puntaje_catalogo": puntaje,
-        "cantidad_imagenes": cantidad_imagenes,
-        "superficie_imagenes_pct": round(
-            proporcion_imagenes * 100,
-            2
-        ),
-        "cantidad_codigos": cantidad_codigos,
-        "cantidad_precios": cantidad_precios,
-        "cantidad_presentaciones": cantidad_presentaciones,
-        "cantidad_palabras": cantidad_palabras,
-        "cantidad_terminos_publicitarios": cantidad_publicidad,
-        "motivos": motivos,
-        "texto_muestra": texto_normalizado[:350]
-    }
+            "pagina": numero,
+            "clasificacion": clasificacion,
+            "puntaje_catalogo": puntaje,
+            "cantidad_imagenes": cantidad_imagenes,
+            "superficie_imagenes_pct": round(
+                proporcion_imagenes * 100,
+                2
+            ),
+            "cantidad_codigos": cantidad_codigos,
+            "cantidad_precios": cantidad_precios,
+            "cantidad_presentaciones": cantidad_presentaciones,
+            "cantidad_palabras": cantidad_palabras,
+            "cantidad_terminos_publicitarios": cantidad_publicidad,
+            "motivos": motivos,
+            "texto_muestra": texto_normalizado[:350]
+        }
+
 
 
 # ============================================================
@@ -360,12 +368,27 @@ def process_pdf(file_path: str):
             paginas=paginas_ia
         )
 
+        print("\n========== DEBUG CLASIFICACION ==========")
+        print("Páginas para IA:", paginas_ia)
+        print("Páginas tradicionales:", paginas_tradicionales)
+        print("Clasificaciones:", clasificaciones)
+        
+        print("\n========== DEBUG RESULTADO IA ==========")
+        print("Productos IA:", resultado_ia.get("productos"))
+        print("Errores IA:", resultado_ia.get("errores"))
+        print("Páginas procesadas:", resultado_ia.get("paginas_procesadas"))
+
         productos_ia = resultado_ia.get("productos", [])
         errores_ia = resultado_ia.get("errores", [])
         paginas_ia_procesadas = resultado_ia.get(
             "paginas_procesadas",
             []
         )
+
+        extraccion_tradicional["productos"] = productos_ia
+
+        print("\n========== DEBUG EXTRACCION FINAL ==========")
+        print("Productos finales:", extraccion_tradicional.get("productos"))
 
         print(
             f"[DOCUMENT] Productos encontrados por IA: "
