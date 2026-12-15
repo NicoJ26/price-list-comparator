@@ -170,6 +170,7 @@ Utiliza exactamente esta estructura:
 # PROVEEDOR DE IA
 # ============================================================
 
+
 class OllamaProvider:
     """
     Gestiona la comunicación con Ollama.
@@ -192,11 +193,16 @@ class OllamaProvider:
     def consultar(self, imagen_base64, instrucciones):
         """
         Envía una imagen y las instrucciones al modelo.
-        Devuelve el contenido textual generado por la IA.
+
+        Muestra mensajes periódicos mientras Ollama procesa
+        la solicitud, sin interrumpir la consulta.
         """
+
+        import threading
 
         payload = {
             "model": self.model,
+            "keep_alive": "30m",
             "stream": False,
             "format": "json",
             "messages": [
@@ -222,46 +228,128 @@ class OllamaProvider:
             method="POST"
         )
 
-        try:
-            with urllib.request.urlopen(
-                solicitud,
-                timeout=self.timeout
-            ) as respuesta:
+        inicio = time.perf_counter()
+        detener_progreso = threading.Event()
 
-                resultado = json.loads(
-                    respuesta.read().decode("utf-8")
+        def informar_progreso():
+
+            while not detener_progreso.wait(60):
+
+                transcurrido = time.perf_counter() - inicio
+
+                minutos = int(transcurrido // 60)
+                segundos = int(transcurrido % 60)
+
+                print(
+                    f"\n  [OLLAMA] IA trabajando... "
+                    f"Tiempo transcurrido: "
+                    f"{minutos} min {segundos} seg.",
+                    flush=True
                 )
 
-        except urllib.error.HTTPError as error:
-            detalle = error.read().decode(
-                "utf-8",
-                errors="replace"
-            )
+        hilo_progreso = threading.Thread(
+            target=informar_progreso,
+            daemon=True
+        )
 
-            raise RuntimeError(
-                f"Error HTTP de Ollama ({error.code}): {detalle}"
-            ) from error
+        hilo_progreso.start()
 
-        except urllib.error.URLError as error:
-            raise RuntimeError(
-                f"No se pudo conectar con Ollama: {error.reason}"
-            ) from error
+        try:
 
-        except json.JSONDecodeError as error:
-            raise RuntimeError(
-                "Ollama devolvió una respuesta que no es JSON válido."
-            ) from error
+            try:
+                with urllib.request.urlopen(
+                    solicitud,
+                    timeout=self.timeout
+                ) as respuesta:
+
+                    resultado = json.loads(
+                        respuesta.read().decode("utf-8")
+                    )
+
+            except urllib.error.HTTPError as error:
+
+                detalle = error.read().decode(
+                    "utf-8",
+                    errors="replace"
+                )
+
+                raise RuntimeError(
+                    f"Error HTTP de Ollama ({error.code}): {detalle}"
+                ) from error
+
+            except urllib.error.URLError as error:
+
+                raise RuntimeError(
+                    f"No se pudo conectar con Ollama: {error.reason}"
+                ) from error
+
+            except json.JSONDecodeError as error:
+
+                raise RuntimeError(
+                    "Ollama devolvió una respuesta que no es JSON válido."
+                ) from error
+
+        finally:
+            detener_progreso.set()
+            hilo_progreso.join()
+
+        tiempo_total = time.perf_counter() - inicio
+
+        print(
+            f"\n  [OLLAMA] Respuesta recibida. "
+            f"Tiempo total: {tiempo_total / 60:.2f} minutos.",
+            flush=True
+        )
+
+        print("\n--- RENDIMIENTO OLLAMA ---", flush=True)
+
+        for campo in [
+            "total_duration",
+            "load_duration",
+            "prompt_eval_duration",
+            "eval_duration",
+            "prompt_eval_count",
+            "eval_count"
+        ]:
+
+            valor = resultado.get(campo)
+
+            if valor is not None:
+
+                if campo.endswith("_duration"):
+
+                    valor = round(
+                        valor / 1_000_000_000,
+                        2
+                    )
+
+                    print(
+                        f"{campo}: {valor} segundos",
+                        flush=True
+                    )
+
+                else:
+
+                    print(
+                        f"{campo}: {valor}",
+                        flush=True
+                    )
+
+        print("--------------------------\n", flush=True)
 
         contenido = resultado.get(
             "message", {}
         ).get("content")
 
         if not isinstance(contenido, str):
+
             raise RuntimeError(
                 "La respuesta de Ollama no contiene texto válido."
             )
 
         return contenido
+
+
 
 
 # ============================================================
@@ -571,6 +659,48 @@ def combinar_productos(productos):
                 existente.get("descripcion") or ""
             )
 
+    # --------------------------------------------------
+    # PROPAGAR PRECIOS COMPARTIDOS ENTRE PRODUCTOS
+    # --------------------------------------------------
+
+    # Agrupar productos que tienen exactamente el mismo precio.
+    grupos_precios = {}
+
+    for producto in productos_combinados:
+
+        precio = producto.get("precio")
+
+        if precio is None:
+            continue
+
+        grupos_precios.setdefault(precio, []).append(producto)
+
+    # Si exactamente dos productos tienen el mismo precio
+    # y alguno de ellos identificó explícitamente que es
+    # compartido, marcar ambos como compartidos.
+
+    for precio, grupo in grupos_precios.items():
+
+        if len(grupo) != 2:
+            continue
+
+        regiones = {
+            producto.get("region_origen")
+            for producto in grupo
+        }
+
+        if regiones != {"izquierda", "derecha"}:
+            continue
+
+        compartido_detectado = any(
+            producto.get("precio_compartido") is True
+            for producto in grupo
+        )
+
+        if compartido_detectado:
+            for producto in grupo:
+                producto["precio_compartido"] = True
+
     return productos_combinados
 
 
@@ -582,7 +712,9 @@ def combinar_productos(productos):
 def extraer_productos_pagina_ia(
     pdf_path,
     numero_pagina,
-    proveedor=None
+    proveedor=None,
+    escala=RENDER_SCALE,
+    solapamiento=OVERLAP_RATIO
 ):
     """
     Extrae productos de una página utilizando IA.
@@ -608,7 +740,9 @@ def extraer_productos_pagina_ia(
         imagen_izquierda, imagen_derecha = (
             extraer_regiones_pagina(
                 pdf_path,
-                numero_pagina
+                numero_pagina,
+                escala=escala,
+                solapamiento=solapamiento
             )
         )
 

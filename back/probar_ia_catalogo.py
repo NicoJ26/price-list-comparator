@@ -2,7 +2,8 @@
 import base64
 import json
 import urllib.request
-
+import time
+import threading
 import pymupdf
 
 
@@ -214,6 +215,7 @@ Utiliza exactamente esta estructura:
 """
 
 
+
     payload = {
         "model": MODELO,
         "stream": False,
@@ -239,10 +241,58 @@ Utiliza exactamente esta estructura:
         method="POST"
     )
 
-    with urllib.request.urlopen(solicitud, timeout=600) as respuesta:
-        resultado = json.loads(respuesta.read().decode("utf-8"))
+    inicio = time.perf_counter()
+    detener_progreso = threading.Event()
+
+    def informar_progreso():
+
+        while not detener_progreso.wait(60):
+
+            transcurrido = time.perf_counter() - inicio
+
+            minutos = int(transcurrido // 60)
+            segundos = int(transcurrido % 60)
+
+            print(
+                f"\n  [OLLAMA DIAGNOSTICO] "
+                f"IA trabajando... "
+                f"Tiempo transcurrido: "
+                f"{minutos} min {segundos} seg.",
+                flush=True
+            )
+
+    hilo_progreso = threading.Thread(
+        target=informar_progreso,
+        daemon=True
+    )
+
+    hilo_progreso.start()
+
+    try:
+        with urllib.request.urlopen(
+            solicitud,
+            timeout=600
+        ) as respuesta:
+
+            resultado = json.loads(
+                respuesta.read().decode("utf-8")
+            )
+
+    finally:
+        detener_progreso.set()
+        hilo_progreso.join()
+
+    tiempo_total = time.perf_counter() - inicio
+
+    print(
+        f"\n  [OLLAMA DIAGNOSTICO] "
+        f"Respuesta recibida en "
+        f"{tiempo_total / 60:.2f} minutos.",
+        flush=True
+    )
 
     return resultado["message"]["content"]
+
 
 
 if __name__ == "__main__":

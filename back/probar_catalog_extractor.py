@@ -17,7 +17,7 @@ PDF_PATH = Path(
     r"C:\Users\Usuario\Desktop\JOHNSON_Bolsas_Nivea_23-11-2026 (1).pdf"
 )
 
-PAGINAS = [36, 37, 38, 39, 40]
+paginas = [37]
 
 
 def main():
