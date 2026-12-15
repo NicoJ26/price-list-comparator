@@ -14,7 +14,7 @@ import pymupdf
 DEFAULT_MODEL = "qwen2.5vl:3b"
 DEFAULT_OLLAMA_URL = "http://localhost:11434/api/chat"
 
-RENDER_SCALE = 3
+RENDER_SCALE = 1.5
 OVERLAP_RATIO = 0.20
 REQUEST_TIMEOUT = 600
 
