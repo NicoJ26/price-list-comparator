@@ -31,7 +31,7 @@ Debes analizar la página completa como una imagen, prestando atención
 a la distribución espacial de los elementos.
 
 Tu objetivo es identificar cada producto y relacionar correctamente
-su código, descripción, precio, presentación y embalaje.
+su código, marca, descripción, variedad, precio, presentación y embalaje.
 
 REGLAS GENERALES:
 
@@ -61,15 +61,45 @@ CODIGOS:
 7. Si no puedes determinar todos los dígitos con seguridad, devuelve
    null en lugar de inventar un código.
 
+MARCAS:
+
+1. Identifica la marca comercial del producto cuando aparezca
+   visualmente en la página.
+2. Copia el nombre de la marca respetando su escritura.
+3. No confundas la marca con el nombre del producto.
+4. No deduzcas la marca a partir de conocimientos externos.
+5. Si no puedes identificarla con seguridad, devuelve null.
+
 DESCRIPCIONES:
 
 1. Extrae el nombre o descripción real del producto.
 2. Conserva las características relevantes que aparezcan impresas.
-3. No confundas marcas, nombres de líneas o textos publicitarios
+3. Incluye características como tipo de producto, función,
+   fragancia, sabor, modelo u otras especificaciones cuando
+   estén claramente asociadas al producto.
+4. No confundas marcas, nombres de líneas o textos publicitarios
    con la descripción del producto.
-4. No utilices la descripción de otro producto para completar
+5. No repitas en descripcion la marca, variedad o presentación
+   cuando ya estén identificadas en sus campos correspondientes.
+6. No utilices la descripción de otro producto para completar
    una descripción que no aparece.
-5. Si un producto no tiene descripción visible, devuelve null.
+7. Si un producto no tiene descripción visible, devuelve null.
+
+VARIEDADES:
+
+1. Identifica la variedad, fragancia, sabor, modelo o variante
+   específica del producto cuando aparezca indicada.
+2. Ejemplos:
+   - Fragancia Original
+   - Aloe Vera
+   - Frutilla
+   - Extra Suave
+   - Color Negro
+3. Relaciona cada variedad exclusivamente con el producto
+   al que corresponde visualmente.
+4. No confundas la variedad con la marca o presentación.
+5. No inventes variedades a partir de información externa.
+6. Si no aparece una variedad identificable, devuelve null.
 
 PRECIOS:
 
@@ -135,12 +165,13 @@ Antes de devolver el resultado:
 2. Revisa especialmente los últimos dígitos de cada código.
 3. Comprueba que ningún producto haya heredado la descripción
    de otro producto.
-4. Verifica que los precios compartidos estén asignados a ambos
+4. Verifica que las marcas y variedades correspondan a cada producto.
+5. Verifica que los precios compartidos estén asignados a ambos
    productos cuando corresponda.
-5. Comprueba que presentación y embalaje sean campos diferentes.
-6. No agregues productos duplicados.
-7. No elimines productos porque tengan campos vacíos.
-8. Utiliza null real de JSON para los datos desconocidos,
+6. Comprueba que presentación y embalaje sean campos diferentes.
+7. No agregues productos duplicados.
+8. No elimines productos porque tengan campos vacíos.
+9. Utiliza null real de JSON para los datos desconocidos,
    nunca la cadena de texto "null".
 
 FORMATO DE RESPUESTA:
@@ -154,7 +185,9 @@ Utiliza exactamente esta estructura:
     "productos": [
         {
             "codigo": null,
+            "marca": null,
             "descripcion": null,
+            "variedad": null,
             "precio_texto": null,
             "precio": null,
             "precio_compartido": false,
@@ -164,6 +197,7 @@ Utiliza exactamente esta estructura:
     ]
 }
 """
+
 
 
 # ============================================================
@@ -510,18 +544,26 @@ def extraer_regiones_pagina(
 # NORMALIZACIÓN DE PRODUCTOS
 # ============================================================
 
+
 def normalizar_producto_ia(producto, numero_pagina):
     """
     Adapta un producto devuelto por la IA al formato
     utilizado por el extractor tradicional.
     """
 
-    def normalizar_codigo(codigo):
-
-        if not codigo:
+    def normalizar_texto(valor):
+        if not isinstance(valor, str):
             return None
 
-        codigo = str(codigo).strip()
+        valor = valor.strip()
+
+        return valor or None
+
+    def normalizar_codigo(codigo):
+        codigo = normalizar_texto(codigo)
+
+        if codigo is None:
+            return None
 
         codigo = re.sub(
             r"(?i)^\s*COD(?:IGO)?\.?\s*[:#-]?\s*",
@@ -529,17 +571,19 @@ def normalizar_producto_ia(producto, numero_pagina):
             codigo
         )
 
-        return codigo.strip()
+        return codigo.strip() or None
 
-    descripcion = producto.get("descripcion")
+    marca = normalizar_texto(producto.get("marca"))
 
-    if not isinstance(descripcion, str):
-        descripcion = None
+    descripcion = normalizar_texto(
+        producto.get("descripcion")
+    )
 
-    codigo = producto.get("codigo")
+    variedad = normalizar_texto(producto.get("variedad"))
 
-    if codigo is not None:
-        codigo = str(codigo).strip() or None
+    codigo = normalizar_codigo(
+        producto.get("codigo")
+    )
 
     precio = producto.get("precio")
 
@@ -548,33 +592,48 @@ def normalizar_producto_ia(producto, numero_pagina):
     ):
         precio = None
 
-    precio_texto = producto.get("precio_texto")
+    precio_texto = normalizar_texto(
+        producto.get("precio_texto")
+    )
 
-    if not isinstance(precio_texto, str):
-        precio_texto = None
+    presentacion = normalizar_texto(
+        producto.get("presentacion")
+    )
 
-    presentacion = producto.get("presentacion")
-
-    if not isinstance(presentacion, str):
-        presentacion = None
-
-    embalaje = producto.get("embalaje")
-
-    if not isinstance(embalaje, str):
-        embalaje = None
+    embalaje = normalizar_texto(
+        producto.get("embalaje")
+    )
 
     precio_compartido = producto.get("precio_compartido")
 
     if not isinstance(precio_compartido, bool):
         precio_compartido = False
 
+    # Construir el nombre completo sin repetir componentes.
+    componentes = []
+
+    for componente in [
+        marca,
+        descripcion,
+        variedad,
+        presentacion
+    ]:
+        if componente and componente.casefold() not in [
+            existente.casefold() for existente in componentes
+        ]:
+            componentes.append(componente)
+
+    nombre_completo = " ".join(componentes)
+
     return {
-        "nombre": descripcion or "",
-        "descripcion": descripcion or "",
+        "nombre": nombre_completo,
+        "descripcion": nombre_completo,
+        "marca": marca,
+        "variedad": variedad,
         "x": None,
         "y": None,
         "presentacion": presentacion,
-        "codigo": normalizar_codigo(codigo),
+        "codigo": codigo,
         "precio": precio,
         "precio_texto": precio_texto,
         "precio_compartido": precio_compartido,
@@ -583,6 +642,7 @@ def normalizar_producto_ia(producto, numero_pagina):
         "imagen": None,
         "pagina": numero_pagina
     }
+
 
 
 # ============================================================
