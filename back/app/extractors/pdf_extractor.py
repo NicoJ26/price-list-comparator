@@ -1,5 +1,5 @@
 
-import fitz
+import pymupdf as fitz
 import pdfplumber
 import pytesseract
 import os
@@ -292,9 +292,11 @@ def extract_page_layout(page):
     }
 
 
-def extract_pdf(file_path: str):
+
+def extract_pdf(file_path: str, paginas: list[int] | None = None):
 
     document = fitz.open(file_path)
+    total_pages = len(document)
 
     pages = []
     extracted_tables = []
@@ -303,9 +305,46 @@ def extract_pdf(file_path: str):
     ocr_errors = []
 
     try:
+        # 1. Determinar las páginas que se van a procesar
+        if paginas is None:
+            paginas_a_procesar = set(range(1, total_pages + 1))
+
+        else:
+            if not isinstance(paginas, (list, tuple, set)):
+                raise TypeError(
+                    "paginas debe ser una lista, tupla o conjunto de enteros."
+                )
+
+            if not paginas:
+                raise ValueError(
+                    "La lista de páginas no puede estar vacía."
+                )
+
+            if any(type(numero) is not int for numero in paginas):
+                raise ValueError(
+                    "Todas las páginas deben ser números enteros."
+                )
+
+            paginas_a_procesar = set(paginas)
+
+            paginas_invalidas = [
+                numero
+                for numero in paginas_a_procesar
+                if numero < 1 or numero > total_pages
+            ]
+
+            if paginas_invalidas:
+                raise ValueError(
+                    f"Páginas fuera del rango del PDF: {paginas_invalidas}"
+                )
+
+        # 2. Procesar las páginas seleccionadas
         for page_number, page in enumerate(document, start=1):
 
-            # 1. Extraer texto nativo
+            if page_number not in paginas_a_procesar:
+                continue
+
+            # Extraer texto nativo
             raw_blocks = page.get_text("blocks")
 
             blocks = []
@@ -334,9 +373,9 @@ def extract_pdf(file_path: str):
             if page_number == 4:
                 print("\n===== DEBUG LINE_BLOCKS =====")
                 print("Claves de layout:", layout.keys())
-                print("Cantidad de líneas:", len(layout["line_blocks"]))
+                print("Cantidad de líneas:", len(line_blocks))
 
-                for linea in layout["line_blocks"]:
+                for linea in line_blocks:
                     print(linea)
 
                 print("===== FIN DEBUG LINE_BLOCKS =====\n")
@@ -360,7 +399,7 @@ def extract_pdf(file_path: str):
 
             extraction_method = "text"
 
-            # 2. Aplicar OCR si no hay suficiente texto
+            # Aplicar OCR si no hay suficiente texto
             if len(page_text.strip()) <= 30:
 
                 try:
@@ -395,11 +434,11 @@ def extract_pdf(file_path: str):
                 "blocks": blocks,
                 "rows": rows,
 
-                # Nueva información visual
+                # Información visual
                 "layout_blocks": layout_blocks,
                 "line_blocks": line_blocks,
                 "images": images,
-                
+
                 "page_width": round(page.rect.width, 2),
                 "page_height": round(page.rect.height, 2),
 
@@ -411,10 +450,13 @@ def extract_pdf(file_path: str):
     finally:
         document.close()
 
-    # 3. Intentar detectar tablas
+    # 3. Intentar detectar tablas únicamente en las páginas seleccionadas
     with pdfplumber.open(file_path) as pdf:
 
         for page_number, page in enumerate(pdf.pages, start=1):
+
+            if page_number not in paginas_a_procesar:
+                continue
 
             try:
                 tables = page.extract_tables()
@@ -429,11 +471,12 @@ def extract_pdf(file_path: str):
             except Exception:
                 continue
 
+    # 4. Construir resultado
     full_text = "\n".join(all_text)
 
     return {
         "type": "pdf",
-        "total_pages": len(pages),
+        "total_pages": total_pages,
         "pages": pages,
         "tables": extracted_tables,
         "full_text": full_text,
@@ -445,3 +488,4 @@ def extract_pdf(file_path: str):
             "requires_ocr": len(ocr_errors) > 0
         }
     }
+
