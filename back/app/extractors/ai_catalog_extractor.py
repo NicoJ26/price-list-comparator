@@ -6,7 +6,7 @@ import time
 import pymupdf
 import re
 
-from app.extractors.providers import OllamaProvider
+from app.extractors.providers.provider_factory import crear_proveedor
 
 # ============================================================
 # CONFIGURACIÓN
@@ -395,7 +395,7 @@ def analizar_region(imagen_base64, proveedor=None):
     """
 
     if proveedor is None:
-        proveedor = OllamaProvider()
+        proveedor = crear_proveedor()
 
     respuesta = proveedor.consultar(
         imagen_base64,
@@ -797,7 +797,7 @@ def extraer_productos_pagina_ia(
     """
 
     if proveedor is None:
-        proveedor = OllamaProvider()
+        proveedor = crear_proveedor()
 
     errores = []
     productos = []
@@ -980,7 +980,7 @@ def extraer_catalogo_completo_ia(
     """
 
     if proveedor is None:
-        proveedor = OllamaProvider()
+        proveedor = crear_proveedor()
 
     # Obtener la cantidad total de páginas.
     try:

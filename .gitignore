@@ -34,3 +34,8 @@ desktop.ini
 *.pdf
 *.docx
 *.xlsx
+
+.env.development
+.env
+.env.*
+!.env.example
