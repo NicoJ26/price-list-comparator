@@ -1,31 +1,30 @@
+
 import os
 
-from .ollama_provider import OllamaProvider
-from .gemini_provider import GeminiProvider
 
 def crear_proveedor():
     """
-    Crea el proveedor de IA según la variable de entorno AI_PROVIDER.
+    Crea el proveedor de IA según AI_PROVIDER.
 
     Proveedores disponibles:
+    - gemini: procesamiento mediante Google Gemini.
     - ollama: procesamiento local mediante Ollama.
-    - gemini: se incorporará en la siguiente etapa.
     """
 
     proveedor = os.getenv(
         "AI_PROVIDER",
-        "ollama"
+        "gemini"
     ).strip().lower()
 
-    if proveedor == "ollama":
-        return OllamaProvider()
-
     if proveedor == "gemini":
-        raise NotImplementedError(
-            "Gemini todavía no está implementado."
-        )
+        from .gemini_provider import GeminiProvider
+        return GeminiProvider()
+
+    if proveedor == "ollama":
+        from .ollama_provider import OllamaProvider
+        return OllamaProvider()
 
     raise ValueError(
         f"Proveedor de IA no reconocido: {proveedor}. "
-        "Valores permitidos: ollama, gemini."
+        "Valores permitidos: gemini, ollama."
     )

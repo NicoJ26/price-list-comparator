@@ -28,7 +28,7 @@ PATRON_PRESENTACION = re.compile(
     r"PACK\s*X?\s*\d+|"
     r"SET\s*X?\s*\d+|"
     r"\d+(?:[.,]\d+)?\s*(?:ML|L|G|KG|GR|MG|LT|LTS)|"
-    r"\d+\s*(?:PIEZAS|UNIDADES|U)"
+    r"\d+\s*(?:PIEZAS|UNIDADES|UNID\.?|U)"
     r")\b",
     re.IGNORECASE
 )
@@ -51,10 +51,12 @@ PATRON_PUBLICIDAD = re.compile(
 # CLASIFICACIÓN INDIVIDUAL DE PÁGINAS
 # ============================================================
 
+
 def clasificar_pagina(page, numero):
     """
-    Analiza una página y determina si necesita interpretación
-    visual mediante IA o si puede resolverse tradicionalmente.
+    Analiza una página y determina si contiene productos
+    que requieren interpretación visual mediante IA
+    o si puede procesarse tradicionalmente.
     """
 
     data = page.get_text("dict")
@@ -92,6 +94,7 @@ def clasificar_pagina(page, numero):
                 })
 
     texto_completo = " ".join(textos)
+
     texto_normalizado = re.sub(
         r"\s+",
         " ",
@@ -172,33 +175,36 @@ def clasificar_pagina(page, numero):
         puntaje += 1
         motivos.append("texto_suficiente")
 
-
     # --------------------------------------------------------
     # CLASIFICACIÓN
     # --------------------------------------------------------
 
+    # Sin imágenes: conservar para el extractor tradicional.
+    # Puede contener una lista de precios o productos en texto.
     if not imagenes:
 
         clasificacion = "TRADICIONAL_SIN_IMAGENES"
 
-    # Catálogo visual con varios productos y precio compartido.
-    # Ejemplo: dos productos, dos códigos, dos imágenes y un precio.
+    # Varios productos con un precio compartido.
     elif (
         cantidad_codigos >= 2
         and cantidad_precios >= 1
         and cantidad_imagenes >= 2
     ):
+
         clasificacion = "CATALOGO_CANDIDATO_IA"
         motivos.append("varios_productos_con_precio_compartido")
 
-    # Catálogo con varios códigos y precios.
+    # Varios productos con códigos y precios.
     elif (
         cantidad_codigos >= 2
         and cantidad_precios >= 2
         and puntaje >= 8
     ):
+
         clasificacion = "CATALOGO_CANDIDATO_IA"
 
+    # Varios códigos asociados a imágenes.
     elif (
         cantidad_codigos >= 3
         and cantidad_precios >= 1
@@ -207,59 +213,82 @@ def clasificar_pagina(page, numero):
             or proporcion_imagenes >= 0.03
         )
     ):
+
         clasificacion = "CATALOGO_CANDIDATO_IA"
         motivos.append("varios_codigos_con_imagenes")
 
+    # Un solo producto con código, precio, presentación e imagen.
+    elif (
+        cantidad_codigos >= 1
+        and cantidad_precios >= 1
+        and cantidad_presentaciones >= 1
+        and cantidad_imagenes >= 1
+    ):
+
+        clasificacion = "CATALOGO_CANDIDATO_IA"
+        motivos.append("producto_individual_con_imagen")
+
+    # Un código, varios precios y evidencia visual.
     elif (
         cantidad_codigos >= 1
         and cantidad_precios >= 2
-        and cantidad_presentaciones >= 1
-        and proporcion_imagenes >= 0.08
+        and cantidad_imagenes >= 1
     ):
-        clasificacion = "CATALOGO_CANDIDATO_IA"
 
+        clasificacion = "CATALOGO_CANDIDATO_IA"
+        motivos.append("producto_con_varios_precios")
+
+    # Publicidad sin indicios de productos.
     elif (
         cantidad_precios == 0
         and cantidad_codigos == 0
         and cantidad_presentaciones == 0
         and cantidad_publicidad > 0
     ):
+
         clasificacion = "PUBLICIDAD_TRADICIONAL"
 
+    # Contenido visual sin indicios de productos.
     elif (
         cantidad_codigos == 0
         and cantidad_presentaciones == 0
         and cantidad_precios <= 1
     ):
-        clasificacion = "PUBLICIDAD_O_CONTENIDO_VISUAL"
 
+        clasificacion = "PUBLICIDAD_O_CONTENIDO_VISUAL"
+        
+
+    # Página dudosa: conservar para revisión tradicional.
     else:
 
         clasificacion = "DUDOSO_TRADICIONAL"
 
     return {
-            "pagina": numero,
-            "clasificacion": clasificacion,
-            "puntaje_catalogo": puntaje,
-            "cantidad_imagenes": cantidad_imagenes,
-            "superficie_imagenes_pct": round(
-                proporcion_imagenes * 100,
-                2
-            ),
-            "cantidad_codigos": cantidad_codigos,
-            "cantidad_precios": cantidad_precios,
-            "cantidad_presentaciones": cantidad_presentaciones,
-            "cantidad_palabras": cantidad_palabras,
-            "cantidad_terminos_publicitarios": cantidad_publicidad,
-            "motivos": motivos,
-            "texto_muestra": texto_normalizado[:350]
-        }
+        "pagina": numero,
+        "clasificacion": clasificacion,
+        "puntaje_catalogo": puntaje,
+        "cantidad_imagenes": cantidad_imagenes,
+        "superficie_imagenes_pct": round(
+            proporcion_imagenes * 100,
+            2
+        ),
+        "cantidad_codigos": cantidad_codigos,
+        "cantidad_precios": cantidad_precios,
+        "cantidad_presentaciones": cantidad_presentaciones,
+        "cantidad_palabras": cantidad_palabras,
+        "cantidad_terminos_publicitarios": cantidad_publicidad,
+        "motivos": motivos,
+        "texto_muestra": texto_normalizado[:350]
+    }
+
 
 
 
 # ============================================================
 # PROCESAMIENTO DEL PDF
 # ============================================================
+
+
 
 def process_pdf(file_path: str):
 
@@ -269,7 +298,9 @@ def process_pdf(file_path: str):
 
     paginas_ia = []
     paginas_tradicionales = []
+    paginas_descartadas = []
     clasificaciones = []
+    paginas_validacion_ia = []
 
     # --------------------------------------------------------
     # 1. Clasificar todas las páginas
@@ -287,33 +318,58 @@ def process_pdf(file_path: str):
         for numero, pagina in enumerate(documento, start=1):
 
             resultado = clasificar_pagina(pagina, numero)
-
             clasificaciones.append(resultado)
 
-            if resultado["clasificacion"] == "CATALOGO_CANDIDATO_IA":
+            tipo = resultado["clasificacion"]
+
+            if tipo == "CATALOGO_CANDIDATO_IA":
+
                 paginas_ia.append(numero)
+
+            elif tipo in (
+                "PUBLICIDAD_TRADICIONAL",
+                "PUBLICIDAD_O_CONTENIDO_VISUAL"
+            ):
+
+                paginas_descartadas.append(numero)
+
             else:
+
+                # Incluye TRADICIONAL_SIN_IMAGENES
+                # y DUDOSO_TRADICIONAL.
                 paginas_tradicionales.append(numero)
 
             print(
                 f"[CLASIFICADOR] Página {numero}/{total_paginas} | "
-                f"{resultado['clasificacion']} | "
+                f"{tipo} | "
                 f"Códigos: {resultado['cantidad_codigos']} | "
                 f"Precios: {resultado['cantidad_precios']} | "
                 f"Imágenes: {resultado['cantidad_imagenes']}",
                 flush=True
             )
 
+    # Las páginas tradicionales también serán verificadas por IA.
+    paginas_validacion_ia = paginas_tradicionales.copy()
+
     print("\n[DOCUMENT] CLASIFICACIÓN FINALIZADA", flush=True)
 
+    print(f"[DOCUMENT] Páginas para IA: {paginas_ia}", flush=True)
+
     print(
-        f"[DOCUMENT] Páginas para IA: {len(paginas_ia)}",
+        f"[DOCUMENT] Páginas tradicionales: "
+        f"{paginas_tradicionales}",
         flush=True
     )
 
     print(
-        f"[DOCUMENT] Páginas tradicionales: "
-        f"{len(paginas_tradicionales)}",
+        f"[DOCUMENT] Páginas para validación IA: "
+        f"{paginas_validacion_ia}",
+        flush=True
+    )
+
+    print(
+        f"[DOCUMENT] Páginas descartadas: "
+        f"{paginas_descartadas}",
         flush=True
     )
 
@@ -345,11 +401,12 @@ def process_pdf(file_path: str):
             "pages": [],
             "tables": [],
             "full_text": "",
-            "extraction_info": {}
+            "extraction_info": {},
+            "productos": []
         }
 
     # --------------------------------------------------------
-    # 3. Procesar exclusivamente catálogos visuales con IA
+    # 3. Procesar páginas de catálogo con IA
     # --------------------------------------------------------
 
     productos_ia = []
@@ -368,27 +425,18 @@ def process_pdf(file_path: str):
             paginas=paginas_ia
         )
 
-        print("\n========== DEBUG CLASIFICACION ==========")
-        print("Páginas para IA:", paginas_ia)
-        print("Páginas tradicionales:", paginas_tradicionales)
-        print("Clasificaciones:", clasificaciones)
-        
-        print("\n========== DEBUG RESULTADO IA ==========")
-        print("Productos IA:", resultado_ia.get("productos"))
-        print("Errores IA:", resultado_ia.get("errores"))
-        print("Páginas procesadas:", resultado_ia.get("paginas_procesadas"))
-
         productos_ia = resultado_ia.get("productos", [])
         errores_ia = resultado_ia.get("errores", [])
+
         paginas_ia_procesadas = resultado_ia.get(
             "paginas_procesadas",
             []
         )
 
-        extraccion_tradicional["productos"] = productos_ia
-
-        print("\n========== DEBUG EXTRACCION FINAL ==========")
-        print("Productos finales:", extraccion_tradicional.get("productos"))
+        print("\n========== DEBUG RESULTADO IA ==========")
+        print("Productos IA:", productos_ia)
+        print("Errores IA:", errores_ia)
+        print("Páginas procesadas:", paginas_ia_procesadas)
 
         print(
             f"[DOCUMENT] Productos encontrados por IA: "
@@ -404,10 +452,111 @@ def process_pdf(file_path: str):
         )
 
     # --------------------------------------------------------
-    # 4. Unificar resultados
+    # 4. VALIDAR PÁGINAS TRADICIONALES CON IA
     # --------------------------------------------------------
 
-    extraccion_tradicional["productos"] = productos_ia
+    productos_validacion_ia = []
+    errores_validacion_ia = []
+    paginas_validadas_ia = []
+
+    if paginas_validacion_ia:
+
+        print("\n" + "=" * 70, flush=True)
+        print(
+            "[DOCUMENT] INICIANDO VALIDACIÓN DE EXTRACCIÓN TRADICIONAL",
+            flush=True
+        )
+        print("=" * 70, flush=True)
+
+        try:
+
+            resultado_validacion = extraer_catalogo_completo_ia(
+                file_path,
+                paginas=paginas_validacion_ia
+            )
+
+            productos_validacion_ia = resultado_validacion.get(
+                "productos", []
+            )
+
+            errores_validacion_ia = resultado_validacion.get(
+                "errores", []
+            )
+
+            paginas_validadas_ia = resultado_validacion.get(
+                "paginas_procesadas", []
+            )
+
+            print("\n========== DEBUG VALIDACIÓN IA ==========")
+
+            print(
+                "Páginas enviadas:",
+                paginas_validacion_ia
+            )
+
+            print(
+                "Productos detectados por IA:",
+                len(productos_validacion_ia)
+            )
+
+            print(
+                "Productos de validación:",
+                productos_validacion_ia
+            )
+
+            print(
+                "Errores de validación:",
+                errores_validacion_ia
+            )
+
+            print(
+                "Páginas verificadas:",
+                paginas_validadas_ia
+            )
+
+            print("\n[DOCUMENT] VALIDACIÓN FINALIZADA", flush=True)
+
+        except Exception as error:
+
+            errores_validacion_ia.append({
+                "region": "validacion_completa",
+                "error": str(error)
+            })
+
+            print(
+                f"[DOCUMENT] ERROR EN VALIDACIÓN IA: {error}",
+                flush=True
+            )
+
+    else:
+
+        print(
+            "\n[DOCUMENT] No hay páginas tradicionales para validar.",
+            flush=True
+        )
+
+    # --------------------------------------------------------
+    # 5. Unificar resultados tradicionales y catálogo IA
+    # --------------------------------------------------------
+
+    productos_tradicionales = extraccion_tradicional.get(
+        "productos",
+        []
+    )
+
+    # IMPORTANTE:
+    # Los productos de validación NO se agregan aquí.
+    # Solamente se unifican los productos originales.
+
+    productos_finales = (
+        productos_tradicionales + productos_ia
+    )
+
+    extraccion_tradicional["productos"] = productos_finales
+
+    # --------------------------------------------------------
+    # 6. Guardar información de procesamiento
+    # --------------------------------------------------------
 
     extraccion_tradicional["errores_ia"] = errores_ia
 
@@ -417,9 +566,39 @@ def process_pdf(file_path: str):
         paginas_ia_procesadas
     )
 
+    extraccion_tradicional["paginas_tradicionales"] = (
+        paginas_tradicionales
+    )
+
+    extraccion_tradicional["paginas_descartadas"] = (
+        paginas_descartadas
+    )
+
+    # Resultados independientes de validación.
+
+    extraccion_tradicional["productos_validacion_ia"] = (
+        productos_validacion_ia
+    )
+
+    extraccion_tradicional["errores_validacion_ia"] = (
+        errores_validacion_ia
+    )
+
+    extraccion_tradicional["paginas_validacion_ia"] = (
+        paginas_validacion_ia
+    )
+
+    extraccion_tradicional["paginas_validadas_ia"] = (
+        paginas_validadas_ia
+    )
+
     extraccion_tradicional["clasificacion_paginas"] = (
         clasificaciones
     )
+
+    # --------------------------------------------------------
+    # 7. Estadísticas finales
+    # --------------------------------------------------------
 
     extraccion_tradicional["total_paginas_pdf"] = total_paginas
 
@@ -429,11 +608,53 @@ def process_pdf(file_path: str):
         len(paginas_tradicionales)
     )
 
+    extraccion_tradicional["total_paginas_descartadas"] = (
+        len(paginas_descartadas)
+    )
+
+    extraccion_tradicional["total_paginas_validacion_ia"] = (
+        len(paginas_validadas_ia)
+    )
+
+    print("\n========== DEBUG EXTRACCION FINAL ==========")
+
+    print(
+        "Productos tradicionales:",
+        len(productos_tradicionales)
+    )
+
+    print(
+        "Productos IA:",
+        len(productos_ia)
+    )
+
+    print(
+        "Productos detectados para validación:",
+        len(productos_validacion_ia)
+    )
+
+    print(
+        "Productos finales:",
+        len(productos_finales)
+    )
+
+    print(
+        "Errores IA:",
+        len(errores_ia)
+    )
+
+    print(
+        "Errores validación:",
+        len(errores_validacion_ia)
+    )
+
     print("\n" + "=" * 70, flush=True)
     print("[DOCUMENT] PROCESAMIENTO DEL PDF FINALIZADO", flush=True)
     print("=" * 70, flush=True)
 
     return extraccion_tradicional
+
+
 
 
 # ============================================================
