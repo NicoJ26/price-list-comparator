@@ -65,15 +65,47 @@ def detectar_precio(texto):
 
 
 
-def detectar_codigos(lineas):
-    """Detecta códigos de producto conservando su ubicación en la página."""
+def detectar_codigos(lineas, palabras_pdf=None):
+    """Detecta códigos de producto usando las coordenadas del PDF."""
+
     codigos = []
 
+    if palabras_pdf:
+        for palabra in palabras_pdf:
+
+            x0, y0, x1, y1, texto = palabra[:5]
+
+            texto = texto.strip()
+
+            # Los códigos deben ser números de 2 a 6 dígitos.
+            if not re.fullmatch(r"\d{2,6}", texto):
+                continue
+
+            # Columnas exclusivas de códigos.
+            columna_izquierda = 40 <= x0 <= 60
+            columna_derecha = 320 <= x0 <= 340
+
+            if not (columna_izquierda or columna_derecha):
+                continue
+
+            # Evitar encabezados.
+            if y0 < 150:
+                continue
+
+            codigos.append({
+                "valor": texto,
+                "x0": x0,
+                "y0": y0,
+                "x1": x1,
+                "y1": y1,
+                "text": texto
+            })
+
+        return codigos
+
+    # Mantener compatibilidad con otros documentos.
     for linea in lineas:
         texto = linea.get("text", "").strip()
-
-        if not texto:
-            continue
 
         coincidencias = re.finditer(
             r"\bCOD\.?\s*(\d{1,6})\b",
@@ -98,8 +130,8 @@ def detectar_codigos(lineas):
 
 
 
-def detectar_precios(lineas):
-    """Detecta importes monetarios en distintos formatos y conserva su ubicación."""
+def detectar_precios(lineas, palabras_pdf=None):
+    """Detecta importes monetarios y conserva sus coordenadas exactas."""
 
     precios = []
 
@@ -107,11 +139,11 @@ def detectar_precios(lineas):
         r"(?<!\w)"
         r"(?:\$\s*)?"
         r"(?:"
-        r"\d{1,3}(?:[.,]\d{3})+[.,]\d{2}"
+        r"\d{1,3}(?:[.,]\d{3})+[.,]\d{2,3}"
         r"|"
-        r"\d{4,}[.,]\d{2}"
+        r"\d{4,}[.,]\d{2,3}"
         r"|"
-        r"\d{1,3}[.,]\d{2}"
+        r"\d{1,3}[.,]\d{2,3}"
         r")"
         r"(?!\w)"
     )
@@ -141,13 +173,36 @@ def detectar_precios(lineas):
             ):
                 continue
 
+            coordenadas = None
+
+            if palabras_pdf:
+                for palabra in palabras_pdf:
+
+                    x0, y0, x1, y1, texto_palabra = palabra[:5]
+
+                    if texto_palabra.strip() == texto_precio:
+                        if (
+                            abs(y0 - linea.get("y0", 0)) < 2
+                            and abs(x1 - linea.get("x1", 0)) < 2
+                        ):
+                            coordenadas = (x0, y0, x1, y1)
+                            break
+
+            if coordenadas:
+                x0, y0, x1, y1 = coordenadas
+            else:
+                x0 = linea.get("x0", 0)
+                y0 = linea.get("y0", 0)
+                x1 = linea.get("x1", 0)
+                y1 = linea.get("y1", 0)
+
             precios.append({
                 "valor": precio,
                 "texto_original": texto_precio,
-                "x0": linea.get("x0", 0),
-                "y0": linea.get("y0", 0),
-                "x1": linea.get("x1", 0),
-                "y1": linea.get("y1", 0),
+                "x0": x0,
+                "y0": y0,
+                "x1": x1,
+                "y1": y1,
                 "text": texto
             })
 
@@ -924,7 +979,21 @@ def extraer_descripciones(pagina, conf_minima=40):
                 linea.get("text", "")
             ).strip()
 
-            if len(texto) < 4:
+            # Eliminar importes monetarios al final de la descripción.
+            texto = re.sub(
+                r"\s+\$?\s*"
+                r"(?:"
+                r"\d{1,3}(?:[.,]\d{3})+[.,]\d{2}"
+                r"|"
+                r"\d{4,}[.,]\d{2}"
+                r"|"
+                r"\d{1,3}[.,]\d{2}"
+                r")$",
+                "",
+                texto
+            ).strip()
+
+            if len(texto) < 3:
                 continue
 
             # Filtrar líneas OCR de baja confianza.
@@ -1055,18 +1124,6 @@ def extraer_descripciones(pagina, conf_minima=40):
 
         if not duplicada:
             resultado.append(candidata)
-
-    print("\n========== DEBUG FRAGMENTOS ALIKATE ==========")
-
-    for item in candidatas:
-        if "ALIKATE" in item["texto"].upper() or "CAJA X 24" in item["texto"].upper():
-            print("CANDIDATA:", item)
-
-    for item in resultado:
-        if "ALIKATE" in item["texto"].upper() or "CAJA X 24" in item["texto"].upper():
-            print("RESULTADO:", item)
-
-    print("==============================================")
 
     return resultado
 
@@ -1528,29 +1585,63 @@ def construir_productos_iniciales(resultado_asociacion):
             continue
 
         if descripciones_unidas:
-            anterior = descripciones_unidas[-1]
+            anterior = next(
+                (
+                    d for d in reversed(descripciones_unidas)
+                    if (
+                        (
+                            abs(descripcion.get("y0", 0) - d.get("y0", 0)) <= 2
+                            and descripcion.get("x0", 0) >= d.get("x0", 0)
+                            and descripcion.get("x0", 0) < d.get("x1", 0) + 20
+                            and 0 <= descripcion.get("x0", 0) - d.get("x1", 0) <= 20
+                        )
+                        or (
+                            2 < abs(descripcion.get("y0", 0) - d.get("y0", 0)) <= 9
+                            and abs(descripcion.get("x0", 0) - d.get("x0", 0)) <= 15
+                        )
+                    )
+                ),
+                None
+            )
+            
+            if anterior is not None:
 
-            mismo_renglon = (
-                abs(
+                separacion_horizontal = (
+                    descripcion.get("x0", 0)
+                    - anterior.get("x1", 0)
+                )
+
+                misma_columna = (
+                    descripcion.get("x0", 0) >= anterior.get("x0", 0)
+                    and descripcion.get("x0", 0) < anterior.get("x1", 0) + 20
+                )
+
+                diferencia_y = abs(
                     descripcion.get("y0", 0)
                     - anterior.get("y0", 0)
-                ) <= 2
-            )
+                )
 
-            separacion_horizontal = (
-                descripcion.get("x0", 0)
-                - anterior.get("x1", 0)
-            )
+                continuacion_vertical = (
+                    2 < diferencia_y <= 9
+                    and abs(
+                        descripcion.get("x0", 0)
+                        - anterior.get("x0", 0)
+                    ) <= 15
+                )
 
-            misma_columna = (
-                descripcion.get("x0", 0) >= anterior.get("x0", 0)
-                and descripcion.get("x0", 0) < anterior.get("x1", 0) + 20
-            )
+            else:
+                separacion_horizontal = float("inf")
+                misma_columna = False
+                diferencia_y = float("inf")
+                continuacion_vertical = False
 
-            if (
-                mismo_renglon
-                and misma_columna
-                and 0 <= separacion_horizontal <= 20
+            if anterior is not None and (
+                (
+                    diferencia_y <= 2
+                    and misma_columna
+                    and 0 <= separacion_horizontal <= 20
+                )
+                or continuacion_vertical
             ):
                 anterior["texto"] += " " + texto
                 anterior["x1"] = descripcion.get("x1", anterior["x1"])
@@ -1558,6 +1649,10 @@ def construir_productos_iniciales(resultado_asociacion):
                     anterior.get("y1", 0),
                     descripcion.get("y1", 0)
                 )
+
+                anterior["y0"] = (
+                    anterior["y0"] + descripcion["y0"]
+                ) / 2
 
                 if not anterior.get("presentacion"):
                     anterior["presentacion"] = descripcion.get("presentacion")
@@ -1687,7 +1782,57 @@ def asociar_datos_productos(
     # 1. ASOCIAR CÓDIGOS
     # --------------------------------------------------
 
-    asociar_elementos(codigos, "codigo")
+    # Asociar códigos priorizando la misma fila del producto.
+    for codigo in codigos:
+
+        centro_x, centro_y = obtener_centro(codigo)
+
+        candidatos = []
+
+        for indice, producto in enumerate(productos):
+
+            if producto.get("codigo") is not None:
+                continue
+
+            dy = abs(centro_y - producto["y"])
+
+            # El código debe estar prácticamente alineado
+            # con la descripción del producto.
+            if dy > 4:
+                continue
+
+            dx = producto["x"] - centro_x
+
+            # El código debe estar a la izquierda
+            # de la descripción.
+            if dx < 0 or dx > 150:
+                continue
+
+            candidatos.append({
+                "indice": indice,
+                "puntuacion": dy * 10 + dx
+            })
+
+        if not candidatos:
+            continue
+
+        candidatos.sort(
+            key=lambda candidato: candidato["puntuacion"]
+        )
+
+        mejor = candidatos[0]
+
+        if len(candidatos) > 1:
+            diferencia = (
+                candidatos[1]["puntuacion"]
+                - mejor["puntuacion"]
+            )
+
+            if diferencia < 15:
+                continue
+
+        indice = mejor["indice"]
+        productos[indice]["codigo"] = codigo["valor"]
 
     # --------------------------------------------------
     # 2. ASOCIAR PRECIOS
@@ -2153,6 +2298,25 @@ def extraer_productos_pagina(pagina):
     # --------------------------------------------------
 
     layout = extract_page_layout(pagina)
+    palabras_pdf = pagina.get_text("words")
+
+    if pagina.number == 3:
+        print("\n========== TEXTO COMPLETO PAGINA 4 ==========")
+
+        for bloque in pagina.get_text("dict")["blocks"]:
+            if bloque.get("type") != 0:
+                continue
+
+            for linea in bloque.get("lines", []):
+                for span in linea.get("spans", []):
+                    print({
+                        "texto": span.get("text"),
+                        "bbox": span.get("bbox"),
+                        "font": span.get("font"),
+                        "size": span.get("size")
+                    })
+
+        print("=============================================")
 
     lineas_nativas = layout.get("line_blocks", [])
 
@@ -2268,25 +2432,6 @@ def extraer_productos_pagina(pagina):
         f"Sin imagen: {len(resultado_asociacion['sin_imagen'])}"
     )
     
-    print("\n========== DEBUG ASOCIACION ALIKATE ==========")
-
-    for asociacion in resultado_asociacion["asociaciones"]:
-        for descripcion in asociacion["descripciones"]:
-            if (
-                "ALIKATE" in descripcion["texto"].upper()
-                or "CAJA X 24" in descripcion["texto"].upper()
-            ):
-                print(
-                    "IMAGEN:",
-                    asociacion["imagen"]
-                )
-                print(
-                    "DESCRIPCION:",
-                    descripcion
-                )
-
-    print("==============================================")
-    
     productos = construir_productos_iniciales(
         resultado_asociacion
     )
@@ -2295,21 +2440,27 @@ def extraer_productos_pagina(pagina):
     # 5. DETECTAR CÓDIGOS, PRECIOS Y OTROS DATOS
     # --------------------------------------------------
 
-    codigos = detectar_codigos(lineas_datos)
+    codigos = detectar_codigos(
+        lineas_datos,
+        palabras_pdf
+    )
 
-    precios = detectar_precios(lineas_datos)
+    precios = detectar_precios(
+        lineas_datos,
+        palabras_pdf
+    )
 
-    print("\n========== TODOS LOS PRECIOS DETECTADOS ==========")
+    #print("\n========== TODOS LOS PRECIOS DETECTADOS ==========")
 
-    for precio in precios:
-        centro_x = (precio["x0"] + precio["x1"]) / 2
+    #for precio in precios:
+    #    centro_x = (precio["x0"] + precio["x1"]) / 2
 
-        print(
-            f"Valor: {precio['valor']:>12} | "
-            f"X: {centro_x:7.2f} | "
-            f"Y: {precio['y0']:7.2f} | "
-            f"Texto: {precio['text']}"
-        )
+    #    print(
+    #        f"Valor: {precio['valor']:>12} | "
+    #        f"X: {centro_x:7.2f} | "
+    #        f"Y: {precio['y0']:7.2f} | "
+    #        f"Texto: {precio['text']}"
+    #    )
         
     # Conservar exclusivamente precios de Lista 6.
     # Se excluyen los importes ubicados en la columna Lista 15
@@ -2333,13 +2484,13 @@ def extraer_productos_pagina(pagina):
         if 260 <= precio.get("y0", 0) <= 290:
             print("PRECIO CERCA DE ALIKATE:", precio)
 
-    print("\n========== PRECIOS COLUMNA DERECHA ==========")
+    #print("\n========== PRECIOS COLUMNA DERECHA ==========")
 
-    for precio in detectar_precios(lineas_datos):
-        centro_x = (precio["x0"] + precio["x1"]) / 2
+    #for precio in detectar_precios(lineas_datos):
+    #    centro_x = (precio["x0"] + precio["x1"]) / 2
 
-        if 350 <= centro_x <= 580 and 260 <= precio["y0"] <= 290:
-            print("PRECIO COLUMNA DERECHA:", precio)
+    #    if 350 <= centro_x <= 580 and 260 <= precio["y0"] <= 290:
+    #        print("PRECIO COLUMNA DERECHA:", precio)
 
 
     #print("\n========== DEBUG PRECIOS DETECTADOS ==========")
@@ -2452,6 +2603,24 @@ def extraer_productos_pagina(pagina):
         presentaciones,
         ofertas
     )
+
+    print("\n========== DEBUG ASOCIACION PRECIOS ==========")
+
+    for producto in productos:
+        descripcion = producto.get("descripcion", "")
+
+        if any(
+            nombre in descripcion.upper()
+            for nombre in ["BUSCAPINA", "MANTECA DE CACAO"]
+        ):
+            print({
+                "descripcion": descripcion,
+                "x": producto.get("x"),
+                "y": producto.get("y"),
+                "precio": producto.get("precio")
+            })
+
+    print("==============================================")
 
     productos = completar_productos_sin_imagen(
         productos,

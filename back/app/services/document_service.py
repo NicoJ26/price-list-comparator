@@ -500,6 +500,27 @@ def process_pdf(file_path: str):
         if producto.get("precio") is not None
     ]
 
+    print("\n========== DEBUG PRODUCTOS SIN PRECIO ==========")
+
+    productos_sin_precio = [
+        producto
+        for producto in productos_finales
+        if producto.get("precio") is None
+    ]
+
+    print("Total sin precio:", len(productos_sin_precio))
+
+    for i, producto in enumerate(productos_sin_precio):
+        print(f"\nPRODUCTO SIN PRECIO {i + 1}:")
+        print(
+            f"Página: {producto.get('pagina')} | "
+            f"X: {producto.get('x')} | "
+            f"Y: {producto.get('y')}"
+        )
+        print("Datos:", producto)
+
+    print("\n================================================")
+    
     print("Total de productos:", len(productos_finales))
     print("Productos con precio:", len(productos_con_precio))
 
