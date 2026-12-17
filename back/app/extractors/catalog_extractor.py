@@ -78,7 +78,7 @@ def detectar_codigos(lineas, palabras_pdf=None):
             texto = texto.strip()
 
             # Los códigos deben ser números de 2 a 6 dígitos.
-            if not re.fullmatch(r"\d{2,6}", texto):
+            if not re.fullmatch(r"\d{1,6}", texto):
                 continue
 
             # Columnas exclusivas de códigos.
