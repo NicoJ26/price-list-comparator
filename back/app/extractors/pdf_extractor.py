@@ -4,6 +4,7 @@ import pytesseract
 import os
 import statistics
 import shutil
+import re
 
 from io import BytesIO
 from PIL import Image, ImageOps, ImageEnhance
@@ -292,6 +293,216 @@ def extract_page_layout(page):
 
 
 
+def classify_page(page_data, tables):
+    """
+    Determina qué extractor debe procesar una página.
+
+    traditional:
+        Tablas y listados estructurados con productos y precios.
+
+    gemini:
+        Folletos visuales, imágenes, códigos y precios dispersos.
+
+    ignore:
+        Portadas, páginas sin productos o sin información útil.
+    """
+
+    text = page_data.get("text", "")
+    images = page_data.get("images", [])
+    lines = page_data.get("line_blocks", [])
+
+    width = page_data.get("page_width", 1)
+    height = page_data.get("page_height", 1)
+
+    text_lower = text.lower()
+
+    # --------------------------------------------------------
+    # 1. Detectar precios
+    # --------------------------------------------------------
+
+    price_pattern = re.compile(
+        r"(?:\$|ars|usd)\s*\d[\d.,]*"
+        r"|\b\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{2,3})?\b"
+        r"|\b\d+[.,]\d{2,3}\b",
+        re.IGNORECASE
+    )
+
+    prices = price_pattern.findall(text_lower)
+    price_count = len(prices)
+
+    # --------------------------------------------------------
+    # 2. Detectar códigos de productos
+    # --------------------------------------------------------
+
+    code_pattern = re.compile(
+        r"\b(?:cod(?:igo)?\.?\s*[:#-]?\s*[a-z0-9-]+)",
+        re.IGNORECASE
+    )
+
+    codes = code_pattern.findall(text)
+
+    # --------------------------------------------------------
+    # 3. Analizar tablas
+    # --------------------------------------------------------
+
+    valid_tables = []
+
+    for table in tables:
+
+        rows = [
+            row for row in table
+            if row and any(
+                str(cell).strip()
+                for cell in row
+                if cell is not None
+            )
+        ]
+
+        if len(rows) >= 2:
+            valid_tables.append(rows)
+
+    table_count = len(valid_tables)
+
+    table_has_prices = any(
+        price_pattern.search(
+            " ".join(
+                str(cell)
+                for cell in row
+                if cell is not None
+            ).lower()
+        )
+        for table in valid_tables
+        for row in table
+    )
+
+    # --------------------------------------------------------
+    # 4. Calcular superficie ocupada por imágenes
+    # --------------------------------------------------------
+
+    page_area = max(width * height, 1)
+
+    image_area = 0
+
+    for image in images:
+
+        image_width = max(0, image["x1"] - image["x0"])
+        image_height = max(0, image["y1"] - image["y0"])
+
+        image_area += image_width * image_height
+
+    image_ratio = min(image_area / page_area, 1)
+
+    # --------------------------------------------------------
+    # 5. Analizar distribución del texto
+    # --------------------------------------------------------
+
+    line_count = len(lines)
+
+    if len(lines) > 1:
+
+        x_positions = [
+            line["x0"] for line in lines
+        ]
+
+        y_positions = [
+            line["y0"] for line in lines
+        ]
+
+        horizontal_spread = (
+            max(x_positions) - min(x_positions)
+        ) / max(width, 1)
+
+        vertical_spread = (
+            max(y_positions) - min(y_positions)
+        ) / max(height, 1)
+
+    else:
+        horizontal_spread = 0
+        vertical_spread = 0
+
+    # --------------------------------------------------------
+    # 6. Decisión
+    # --------------------------------------------------------
+
+    # Una tabla real con precios y contenido estructurado
+    # tiene prioridad sobre la detección de imágenes.
+    if table_count > 0 and table_has_prices:
+
+        return {
+            "extractor": "traditional",
+            "reason": "Tabla estructurada con precios",
+            "image_ratio": round(image_ratio, 3),
+            "price_count": price_count,
+            "code_count": len(codes),
+            "table_count": table_count
+        }
+
+    # Sin información comercial suficiente
+    if price_count == 0 and not valid_tables:
+
+        return {
+            "extractor": "ignore",
+            "reason": "No se detectaron precios ni tablas útiles",
+            "image_ratio": round(image_ratio, 3),
+            "price_count": 0,
+            "code_count": len(codes),
+            "table_count": table_count
+        }
+
+    # Páginas visuales con imágenes y precios dispersos
+    visual_page = image_ratio >= 0.06
+
+    complex_products = (
+        (price_count >= 2 and len(codes) >= 1)
+        or price_count >= 4
+    )
+
+    if visual_page and complex_products:
+
+        return {
+            "extractor": "gemini",
+            "reason": "Página visual con imágenes, códigos o precios dispersos",
+            "image_ratio": round(image_ratio, 3),
+            "price_count": price_count,
+            "code_count": len(codes),
+            "table_count": table_count
+        }
+
+    # Listados de productos con precios extraíbles
+    if price_count >= 2 and line_count >= 2:
+
+        return {
+            "extractor": "traditional",
+            "reason": "Listado textual con precios",
+            "image_ratio": round(image_ratio, 3),
+            "price_count": price_count,
+            "code_count": len(codes),
+            "table_count": table_count
+        }
+
+    # Última alternativa: interpretar visualmente
+    if images and price_count > 0:
+
+        return {
+            "extractor": "gemini",
+            "reason": "Contenido comercial asociado a imágenes",
+            "image_ratio": round(image_ratio, 3),
+            "price_count": price_count,
+            "code_count": len(codes),
+            "table_count": table_count
+        }
+
+    return {
+        "extractor": "traditional",
+        "reason": "Contenido textual procesable",
+        "image_ratio": round(image_ratio, 3),
+        "price_count": price_count,
+        "code_count": len(codes),
+        "table_count": table_count
+    }
+
+
+
 def extract_pdf(file_path: str, paginas: list[int] | None = None):
 
     document = fitz.open(file_path)
@@ -379,18 +590,18 @@ def extract_pdf(file_path: str, paginas: list[int] | None = None):
 
                 print("===== FIN DEBUG LINE_BLOCKS =====\n")
 
-            if page_number == 1:
-                print("\n========== DEBUG BLOQUES PDF ==========")
+            #if page_number == 1:
+            #    print("\n========== DEBUG BLOQUES PDF ==========")
 
-                for block in blocks[:100]:
-                    print(
-                        f"X0: {block['x0']:7.2f} | "
-                        f"Y0: {block['y0']:7.2f} | "
-                        f"X1: {block['x1']:7.2f} | "
-                        f"TEXTO: {block['text']!r}"
-                    )
+            #    for block in blocks[:100]:
+            #        print(
+            #            f"X0: {block['x0']:7.2f} | "
+            #            f"Y0: {block['y0']:7.2f} | "
+            #            f"X1: {block['x1']:7.2f} | "
+            #            f"TEXTO: {block['text']!r}"
+            #        )
 
-                print("========== FIN DEBUG ==========\n")
+            #    print("========== FIN DEBUG ==========\n")
 
             page_text = "\n".join(
                 block["text"] for block in blocks
@@ -470,21 +681,136 @@ def extract_pdf(file_path: str, paginas: list[int] | None = None):
             except Exception:
                 continue
 
-    # 4. Construir resultado
+
+    # 4. Clasificar cada página según su contenido
+
+    tables_by_page = {}
+
+    for table in extracted_tables:
+        tables_by_page.setdefault(
+            table["page"], []
+        ).append(table["rows"])
+
+    classification_summary = {
+        "traditional": [],
+        "gemini": [],
+        "ignore": []
+    }
+
+    for page_data in pages:
+
+        page_number = page_data["page"]
+
+        classification = classify_page(
+            page_data,
+            tables_by_page.get(page_number, [])
+        )
+
+        page_data["classification"] = classification
+
+        extractor = classification["extractor"]
+
+        classification_summary[extractor].append(
+            page_number
+        )
+
+        print(
+            f"[CLASSIFIER] Página {page_number}: "
+            f"{extractor.upper()} | "
+            f"{classification['reason']} | "
+            f"Precios: {classification['price_count']} | "
+            f"Códigos: {classification['code_count']} | "
+            f"Imágenes: {classification['image_ratio']}"
+        )
+
+
+    # 5. Separar las páginas según el extractor correspondiente
+
+    traditional_pages = [
+        page for page in pages
+        if page["classification"]["extractor"] == "traditional"
+    ]
+
+    gemini_pages = [
+        page for page in pages
+        if page["classification"]["extractor"] == "gemini"
+    ]
+
+    ignored_pages = [
+        page for page in pages
+        if page["classification"]["extractor"] == "ignore"
+    ]
+
+    # Números de página para cada extractor
+    traditional_page_numbers = [
+        page["page"] for page in traditional_pages
+    ]
+
+    gemini_page_numbers = [
+        page["page"] for page in gemini_pages
+    ]
+
+    ignored_page_numbers = [
+        page["page"] for page in ignored_pages
+    ]
+
+    # Conservar solamente las tablas correspondientes
+    # al extractor tradicional
+    traditional_tables = [
+        table for table in extracted_tables
+        if table["page"] in traditional_page_numbers
+    ]
+
+    # Texto de las páginas que contienen información útil
+    processable_text = "\n".join(
+        page["text"]
+        for page in pages
+        if page["classification"]["extractor"] != "ignore"
+    )
+
+    # Mantener el texto completo para diagnóstico
     full_text = "\n".join(all_text)
+
+    # 6. Construir resultado
 
     return {
         "type": "pdf",
         "total_pages": total_pages,
+
+        # Todas las páginas, incluyendo las ignoradas
         "pages": pages,
+
+        # Páginas separadas por extractor
+        "traditional_pages": traditional_pages,
+        "gemini_pages": gemini_pages,
+        "ignored_pages": ignored_pages,
+
+        # Números de página
+        "pages_to_process": {
+            "traditional": traditional_page_numbers,
+            "gemini": gemini_page_numbers,
+            "ignore": ignored_page_numbers
+        },
+
+        # Tablas para el extractor tradicional
         "tables": extracted_tables,
+        "traditional_tables": traditional_tables,
+
+        # Textos
         "full_text": full_text,
+        "processable_text": processable_text,
+
+        # Clasificación
+        "classification": classification_summary,
+
         "extraction_info": {
             "method": "pymupdf + pdfplumber + tesseract",
             "tables_found": len(extracted_tables),
             "ocr_pages": ocr_pages,
             "ocr_errors": ocr_errors,
-            "requires_ocr": len(ocr_errors) > 0
+            "requires_ocr": len(ocr_errors) > 0,
+            "classification": classification_summary
         }
     }
+
 

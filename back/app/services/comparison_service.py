@@ -985,11 +985,69 @@ def _deduplicar_items(items: list[dict]) -> list[dict]:
     return resultado
 
 
+
 def extraer_items(extraccion: dict) -> tuple[list[dict], str]:
 
     print("[DEBUG] Se ejecuto extraer_items()", flush=True)
 
+    # --------------------------------------------------------
+    # 1. DOCUMENTOS PDF PROCESADOS POR EL FLUJO HIBRIDO
+    # --------------------------------------------------------
+
+    es_pdf_hibrido = (
+        isinstance(extraccion.get("pages_to_process"), dict)
+        and "productos" in extraccion
+    )
+
+    if es_pdf_hibrido:
+
+        print(
+            "[DEBUG] Documento PDF hibrido: recuperando productos existentes.",
+            flush=True
+        )
+
+        items_finales = _items_desde_ia(extraccion)
+        items_finales = _deduplicar_items(items_finales)
+
+        origenes = {
+            str(item.get("origen") or "").strip().lower()
+            for item in items_finales
+        }
+
+        tiene_ia = bool(origenes.intersection({"ia", "gemini", "ai"}))
+
+        tiene_tradicional = any(
+            origen not in {"", "ia", "gemini", "ai"}
+            for origen in origenes
+        )
+
+        if tiene_ia and tiene_tradicional:
+            origen_final = "mixto"
+        elif tiene_ia:
+            origen_final = "ia"
+        elif tiene_tradicional:
+            origen_final = "tradicional"
+        else:
+            origen_final = "sin_resultados"
+
+        print(
+            f"[DEBUG] Productos recuperados: {len(items_finales)}",
+            flush=True
+        )
+
+        print(
+            f"[DEBUG] Origen de los productos: {origen_final}",
+            flush=True
+        )
+
+        return items_finales, origen_final
+
+    # --------------------------------------------------------
+    # 2. DOCUMENTOS CON EXTRACCION TRADICIONAL
+    # --------------------------------------------------------
+
     paginas = extraccion.get("pages", [])
+
 
     # --------------------------------------------------------
     # 1. EXTRAER RESULTADOS TRADICIONALES

@@ -97,27 +97,34 @@ def detectar_codigos(lineas):
 
 
 
-def detectar_precios(lineas):
-    """Detecta importes monetarios explícitos y conserva su ubicación."""
-    precios = []
 
+def detectar_precios(lineas):
+    """Detecta importes monetarios en distintos formatos y conserva su ubicación."""
+
+    precios = []
 
     patron = re.compile(
         r"(?<!\w)"
         r"(?:\$\s*)?"
-        r"(?:\d{1,3}(?:\.\d{3})+|\d{4,})"
-        r",\d{2}"
+        r"(?:"
+        r"\d{1,3}(?:[.,]\d{3})+[.,]\d{2}"
+        r"|"
+        r"\d{4,}[.,]\d{2}"
+        r"|"
+        r"\d{1,3}[.,]\d{2}"
+        r")"
         r"(?!\w)"
     )
 
-
     for linea in lineas:
+
         texto = linea.get("text", "").strip()
 
         if not texto:
             continue
 
         for coincidencia in patron.finditer(texto):
+
             texto_precio = coincidencia.group(0).strip()
 
             precio = detectar_precio(texto_precio)
@@ -125,11 +132,13 @@ def detectar_precios(lineas):
             if precio is None:
                 continue
 
-            # Evitar números que formen parte de códigos o identificadores.
             antes = texto[:coincidencia.start()].strip()
-            despues = texto[coincidencia.end():].strip()
 
-            if re.search(r"(?:COD|CÓD|CODIGO|CÓDIGO)\s*\.?\s*$", antes, re.IGNORECASE):
+            if re.search(
+                r"(?:COD|CÓD|CODIGO|CÓDIGO)\s*\.?\s*$",
+                antes,
+                re.IGNORECASE
+            ):
                 continue
 
             precios.append({
@@ -924,7 +933,11 @@ def extraer_descripciones(pagina, conf_minima=40):
                     continue
 
             texto_upper = texto.upper()
-            
+
+            # Descartar encabezados de columnas de precios.
+            if re.fullmatch(r"LISTA\s+(?:6|15)", texto_upper):
+                continue
+
             # Descartar frases publicitarias y beneficios.
             if es_texto_publicitario(texto):
                 continue
@@ -1006,6 +1019,7 @@ def extraer_descripciones(pagina, conf_minima=40):
                 "imagen": linea.get("imagen")
             })
 
+
     # Eliminar duplicados de texto nativo y OCR
     # cuando corresponden prácticamente a la misma posición.
     candidatas.sort(
@@ -1041,6 +1055,18 @@ def extraer_descripciones(pagina, conf_minima=40):
 
         if not duplicada:
             resultado.append(candidata)
+
+    print("\n========== DEBUG FRAGMENTOS ALIKATE ==========")
+
+    for item in candidatas:
+        if "ALIKATE" in item["texto"].upper() or "CAJA X 24" in item["texto"].upper():
+            print("CANDIDATA:", item)
+
+    for item in resultado:
+        if "ALIKATE" in item["texto"].upper() or "CAJA X 24" in item["texto"].upper():
+            print("RESULTADO:", item)
+
+    print("==============================================")
 
     return resultado
 
@@ -1484,12 +1510,67 @@ def construir_productos_iniciales(resultado_asociacion):
     # 2. DESCRIPCIONES SIN IMAGEN
     # --------------------------------------------------
 
-    for descripcion in sin_imagen:
+    descripciones_ordenadas = sorted(
+        sin_imagen,
+        key=lambda d: (
+            d.get("y0", 0),
+            d.get("x0", 0)
+        )
+    )
+
+    descripciones_unidas = []
+
+    for descripcion in descripciones_ordenadas:
 
         texto = descripcion.get("texto", "").strip()
 
         if not texto:
             continue
+
+        if descripciones_unidas:
+            anterior = descripciones_unidas[-1]
+
+            mismo_renglon = (
+                abs(
+                    descripcion.get("y0", 0)
+                    - anterior.get("y0", 0)
+                ) <= 2
+            )
+
+            separacion_horizontal = (
+                descripcion.get("x0", 0)
+                - anterior.get("x1", 0)
+            )
+
+            misma_columna = (
+                descripcion.get("x0", 0) >= anterior.get("x0", 0)
+                and descripcion.get("x0", 0) < anterior.get("x1", 0) + 20
+            )
+
+            if (
+                mismo_renglon
+                and misma_columna
+                and 0 <= separacion_horizontal <= 20
+            ):
+                anterior["texto"] += " " + texto
+                anterior["x1"] = descripcion.get("x1", anterior["x1"])
+                anterior["y1"] = max(
+                    anterior.get("y1", 0),
+                    descripcion.get("y1", 0)
+                )
+
+                if not anterior.get("presentacion"):
+                    anterior["presentacion"] = descripcion.get("presentacion")
+
+                continue
+
+        descripciones_unidas.append({
+            **descripcion
+        })
+
+    for descripcion in descripciones_unidas:
+
+        texto = descripcion.get("texto", "").strip()
 
         productos.append({
             "nombre": texto,
@@ -1504,15 +1585,8 @@ def construir_productos_iniciales(resultado_asociacion):
             "oferta": None,
             "imagen": None
         })
-
-    return sorted(
-        productos,
-        key=lambda producto: (
-            producto["y"],
-            producto["x"]
-        )
-    )
-
+        
+    return productos
 
 
 
@@ -1621,29 +1695,45 @@ def asociar_datos_productos(
 
     for precio in precios:
 
-        candidatos = buscar_candidatos(precio)
+        centro_x, centro_y = obtener_centro(precio)
 
-        # Si el precio está ubicado entre exactamente
-        # dos productos, puede corresponder a ambos.
-        if len(candidatos) == 2:
+        candidatos = []
 
-            indices = [
-                candidato["indice"]
-                for candidato in candidatos
-            ]
+        for indice, producto in enumerate(productos):
 
-            if all(
-                productos[indice].get("precio") is None
-                for indice in indices
-            ):
-                for indice in indices:
-                    productos[indice]["precio"] = precio["valor"]
-
+            if producto.get("precio") is not None:
                 continue
 
-        # Si no hay dos candidatos claros,
-        # se intenta una asociación individual.
-        asociar_elementos([precio], "precio")
+            # Priorizar productos del mismo renglón.
+            dy = abs(centro_y - producto["y"])
+
+            if dy > 4:
+                continue
+
+            # El precio debe estar a la derecha
+            # de la descripción y dentro de su columna.
+            dx = centro_x - producto["x"]
+
+            if dx < 0 or dx > 150:
+                continue
+
+            candidatos.append({
+                "indice": indice,
+                "puntuacion": dy * 10 + abs(dx)
+            })
+
+        if not candidatos:
+            continue
+
+        candidatos.sort(
+            key=lambda candidato: candidato["puntuacion"]
+        )
+
+        mejor = candidatos[0]
+
+        indice = mejor["indice"]
+
+        productos[indice]["precio"] = precio["valor"]
 
     # --------------------------------------------------
     # 3. ASOCIAR PRESENTACIONES
@@ -2121,7 +2211,11 @@ def extraer_productos_pagina(pagina):
     # --------------------------------------------------
     # 3. PREPARAR DATOS DE LA PÁGINA
     # --------------------------------------------------
-
+    print(
+        f"\n[DEBUG PAGINA] "
+        f"Primera línea: {lineas_nativas[0].get('text', '') if lineas_nativas else 'SIN LINEAS'}"
+    )
+    
     pagina_datos = {
         "line_blocks": lineas_nativas,
         "images": layout.get("images", []),
@@ -2132,9 +2226,30 @@ def extraer_productos_pagina(pagina):
         pagina_datos
     )
 
+    print(
+        f"[DEBUG] Cantidad de líneas nativas: {len(lineas_nativas)}"
+    )
+
     descripciones = extraer_descripciones(
         pagina_datos
     )
+
+    print("\n========== DEBUG ALIKATE ==========")
+
+    for linea in lineas_nativas:
+        texto = linea.get("text", "").upper()
+
+        if any(palabra in texto for palabra in ["ALIKATE", "CAJA X 24"]):
+            print("LINEA NATIVA:", linea)
+
+    for descripcion in descripciones:
+        texto = descripcion.get("texto", "").upper()
+
+        if any(palabra in texto for palabra in ["ALIKATE", "CAJA X 24"]):
+            print("DESCRIPCION:", descripcion)
+
+
+    print("==================================\n")
 
     # --------------------------------------------------
     # 4. ASOCIAR DESCRIPCIONES E IMÁGENES
@@ -2144,7 +2259,34 @@ def extraer_productos_pagina(pagina):
         descripciones,
         imagenes
     )
+    
+    print(
+        f"[DEBUG ASOCIACION] "
+        f"Descripciones: {len(descripciones)} | "
+        f"Imágenes: {len(imagenes)} | "
+        f"Asociaciones: {len(resultado_asociacion['asociaciones'])} | "
+        f"Sin imagen: {len(resultado_asociacion['sin_imagen'])}"
+    )
+    
+    print("\n========== DEBUG ASOCIACION ALIKATE ==========")
 
+    for asociacion in resultado_asociacion["asociaciones"]:
+        for descripcion in asociacion["descripciones"]:
+            if (
+                "ALIKATE" in descripcion["texto"].upper()
+                or "CAJA X 24" in descripcion["texto"].upper()
+            ):
+                print(
+                    "IMAGEN:",
+                    asociacion["imagen"]
+                )
+                print(
+                    "DESCRIPCION:",
+                    descripcion
+                )
+
+    print("==============================================")
+    
     productos = construir_productos_iniciales(
         resultado_asociacion
     )
@@ -2156,6 +2298,64 @@ def extraer_productos_pagina(pagina):
     codigos = detectar_codigos(lineas_datos)
 
     precios = detectar_precios(lineas_datos)
+
+    print("\n========== TODOS LOS PRECIOS DETECTADOS ==========")
+
+    for precio in precios:
+        centro_x = (precio["x0"] + precio["x1"]) / 2
+
+        print(
+            f"Valor: {precio['valor']:>12} | "
+            f"X: {centro_x:7.2f} | "
+            f"Y: {precio['y0']:7.2f} | "
+            f"Texto: {precio['text']}"
+        )
+        
+    # Conservar exclusivamente precios de Lista 6.
+    # Se excluyen los importes ubicados en la columna Lista 15
+    # y los registros con precio igual a cero.
+    precios = [
+        precio
+        for precio in precios
+        if precio.get("valor", 0) > 0
+        and (
+            210 <= (precio["x0"] + precio["x1"]) / 2 <= 255
+            or
+            505 <= (precio["x0"] + precio["x1"]) / 2 <= 535
+        )
+    ]
+
+    print(
+        f"[DEBUG] Precios válidos de Lista 6: {len(precios)}"
+    )
+
+    for precio in precios:
+        if 260 <= precio.get("y0", 0) <= 290:
+            print("PRECIO CERCA DE ALIKATE:", precio)
+
+    print("\n========== PRECIOS COLUMNA DERECHA ==========")
+
+    for precio in detectar_precios(lineas_datos):
+        centro_x = (precio["x0"] + precio["x1"]) / 2
+
+        if 350 <= centro_x <= 580 and 260 <= precio["y0"] <= 290:
+            print("PRECIO COLUMNA DERECHA:", precio)
+
+
+    #print("\n========== DEBUG PRECIOS DETECTADOS ==========")
+
+    #for precio in precios[:30]:
+    #    print({
+    #        "valor": precio.get("valor"),
+    #        "texto": precio.get("text"),
+    #        "texto_original": precio.get("texto_original"),
+    #        "x0": precio.get("x0"),
+    #        "y0": precio.get("y0"),
+    #        "x1": precio.get("x1"),
+    #        "y1": precio.get("y1")
+    #    })
+
+    #print("Total precios detectados:", len(precios))
 
     presentaciones = detectar_presentaciones(
         lineas_datos

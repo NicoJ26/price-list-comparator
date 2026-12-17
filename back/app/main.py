@@ -1,11 +1,18 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
 import logging
 import os
 import tempfile
 
+from dotenv import load_dotenv
+
+# Cargar la configuración antes de importar los servicios.
+load_dotenv(".env.development", override=False)
+
+from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+
 from app.services.document_service import process_document
 from app.services.comparison_service import comparar_documentos
+
 
 logger = logging.getLogger("pricecompare")
 

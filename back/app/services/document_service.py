@@ -5,7 +5,7 @@ import pymupdf
 from app.extractors.pdf_extractor import extract_pdf
 from app.extractors.ai_catalog_extractor import extraer_catalogo_completo_ia
 from app.extractors.word_extractor import extract_word
-
+from app.extractors.catalog_extractor import extraer_productos_pagina
 
 # ============================================================
 # PATRONES DEL CLASIFICADOR
@@ -290,92 +290,59 @@ def clasificar_pagina(page, numero):
 
 
 
+
 def process_pdf(file_path: str):
 
     print("\n" + "=" * 70, flush=True)
-    print("[DOCUMENT] INICIANDO CLASIFICACIÓN DEL PDF", flush=True)
+    print("[DOCUMENT] INICIANDO PROCESAMIENTO HIBRIDO DEL PDF", flush=True)
     print("=" * 70, flush=True)
-
-    paginas_ia = []
-    paginas_tradicionales = []
-    paginas_descartadas = []
-    clasificaciones = []
-    paginas_validacion_ia = []
 
     # --------------------------------------------------------
     # 1. Clasificar todas las páginas
     # --------------------------------------------------------
 
-    with pymupdf.open(file_path) as documento:
+    print("\n[DOCUMENT] Clasificando páginas...", flush=True)
 
-        total_paginas = len(documento)
+    extraccion_tradicional = extract_pdf(file_path)
 
-        print(
-            f"[DOCUMENT] Total de páginas: {total_paginas}",
-            flush=True
-        )
+    total_paginas = extraccion_tradicional["total_pages"]
 
-        for numero, pagina in enumerate(documento, start=1):
-
-            resultado = clasificar_pagina(pagina, numero)
-            clasificaciones.append(resultado)
-
-            tipo = resultado["clasificacion"]
-
-            if tipo == "CATALOGO_CANDIDATO_IA":
-
-                paginas_ia.append(numero)
-
-            elif tipo in (
-                "PUBLICIDAD_TRADICIONAL",
-                "PUBLICIDAD_O_CONTENIDO_VISUAL"
-            ):
-
-                paginas_descartadas.append(numero)
-
-            else:
-
-                # Incluye TRADICIONAL_SIN_IMAGENES
-                # y DUDOSO_TRADICIONAL.
-                paginas_tradicionales.append(numero)
-
-            print(
-                f"[CLASIFICADOR] Página {numero}/{total_paginas} | "
-                f"{tipo} | "
-                f"Códigos: {resultado['cantidad_codigos']} | "
-                f"Precios: {resultado['cantidad_precios']} | "
-                f"Imágenes: {resultado['cantidad_imagenes']}",
-                flush=True
-            )
-
-    # Las páginas tradicionales también serán verificadas por IA.
-    paginas_validacion_ia = paginas_tradicionales.copy()
-
-    print("\n[DOCUMENT] CLASIFICACIÓN FINALIZADA", flush=True)
-
-    print(f"[DOCUMENT] Páginas para IA: {paginas_ia}", flush=True)
-
-    print(
-        f"[DOCUMENT] Páginas tradicionales: "
-        f"{paginas_tradicionales}",
-        flush=True
+    paginas_tradicionales = (
+        extraccion_tradicional["pages_to_process"]["traditional"]
     )
 
-    print(
-        f"[DOCUMENT] Páginas para validación IA: "
-        f"{paginas_validacion_ia}",
-        flush=True
+    paginas_ia = (
+        extraccion_tradicional["pages_to_process"]["gemini"]
     )
 
-    print(
-        f"[DOCUMENT] Páginas descartadas: "
-        f"{paginas_descartadas}",
-        flush=True
+    paginas_descartadas = (
+        extraccion_tradicional["pages_to_process"]["ignore"]
     )
+
+    clasificaciones = [
+        {
+            "pagina": page["page"],
+            "clasificacion": page["classification"]["extractor"],
+            "motivo": page["classification"]["reason"],
+            "cantidad_precios": page["classification"]["price_count"],
+            "cantidad_codigos": page["classification"]["code_count"],
+            "ratio_imagenes": page["classification"]["image_ratio"]
+        }
+        for page in extraccion_tradicional["pages"]
+    ]
+
+    print("\n[DOCUMENT] CLASIFICACION FINALIZADA", flush=True)
+
+    print(f"[DOCUMENT] Total páginas: {total_paginas}", flush=True)
+    print(f"[DOCUMENT] Páginas tradicionales: {paginas_tradicionales}", flush=True)
+    print(f"[DOCUMENT] Páginas IA: {paginas_ia}", flush=True)
+    print(f"[DOCUMENT] Páginas descartadas: {paginas_descartadas}", flush=True)
 
     # --------------------------------------------------------
-    # 2. Procesar páginas tradicionales
+    # 2. Extraer productos de páginas tradicionales
     # --------------------------------------------------------
+
+    productos_tradicionales = []
 
     if paginas_tradicionales:
 
@@ -384,10 +351,68 @@ def process_pdf(file_path: str):
             flush=True
         )
 
-        extraccion_tradicional = extract_pdf(
-            file_path,
-            paginas=paginas_tradicionales
-        )
+        with pymupdf.open(file_path) as documento:
+
+            for numero in paginas_tradicionales:
+
+                print(
+                    f"[TRADITIONAL] Procesando página {numero}/{total_paginas}",
+                    flush=True
+                )
+
+                try:
+
+                    pagina = documento[numero - 1]
+
+                    resultado = extraer_productos_pagina(pagina)
+
+                    print(
+                        f"[DEBUG RETORNO] Página {numero}: "
+                        f"tipo={type(resultado).__name__}, "
+                        f"resultado={resultado}",
+                        flush=True
+                    )
+
+                    if resultado is None:
+                        print(
+                            f"[DEBUG ERROR] extraer_productos_pagina devolvió None "
+                            f"en página {numero}",
+                            flush=True
+                        )
+                        continue
+
+                    productos_pagina = resultado.get("productos") or []
+
+                    print(
+                        f"[DEBUG PRODUCTOS] Página {numero}: "
+                        f"tipo={type(productos_pagina).__name__}",
+                        flush=True
+                    )
+
+                    for producto in productos_pagina:
+
+                        if isinstance(producto, dict):
+                            producto.setdefault("pagina", numero)
+                            producto.setdefault("origen", "tradicional")
+
+                    productos_tradicionales.extend(productos_pagina)
+
+                    print(
+                        f"[TRADITIONAL] Página {numero}: "
+                        f"{len(productos_pagina)} productos encontrados",
+                        flush=True
+                    )
+
+                except Exception as error:
+
+                    import traceback
+
+                    print(
+                        f"[TRADITIONAL] Error en página {numero}: {error}",
+                        flush=True
+                    )
+
+                    traceback.print_exc()
 
     else:
 
@@ -396,17 +421,8 @@ def process_pdf(file_path: str):
             flush=True
         )
 
-        extraccion_tradicional = {
-            "total_pages": total_paginas,
-            "pages": [],
-            "tables": [],
-            "full_text": "",
-            "extraction_info": {},
-            "productos": []
-        }
-
     # --------------------------------------------------------
-    # 3. Procesar páginas de catálogo con IA
+    # 3. Extraer productos de páginas clasificadas para IA
     # --------------------------------------------------------
 
     productos_ia = []
@@ -420,133 +436,54 @@ def process_pdf(file_path: str):
             flush=True
         )
 
-        resultado_ia = extraer_catalogo_completo_ia(
-            file_path,
-            paginas=paginas_ia
-        )
-
-        productos_ia = resultado_ia.get("productos", [])
-        errores_ia = resultado_ia.get("errores", [])
-
-        paginas_ia_procesadas = resultado_ia.get(
-            "paginas_procesadas",
-            []
-        )
-
-        print("\n========== DEBUG RESULTADO IA ==========")
-        print("Productos IA:", productos_ia)
-        print("Errores IA:", errores_ia)
-        print("Páginas procesadas:", paginas_ia_procesadas)
-
-        print(
-            f"[DOCUMENT] Productos encontrados por IA: "
-            f"{len(productos_ia)}",
-            flush=True
-        )
-
-    else:
-
-        print(
-            "\n[DOCUMENT] No se encontraron páginas que requieran IA.",
-            flush=True
-        )
-
-    # --------------------------------------------------------
-    # 4. VALIDAR PÁGINAS TRADICIONALES CON IA
-    # --------------------------------------------------------
-
-    productos_validacion_ia = []
-    errores_validacion_ia = []
-    paginas_validadas_ia = []
-
-    if paginas_validacion_ia:
-
-        print("\n" + "=" * 70, flush=True)
-        print(
-            "[DOCUMENT] INICIANDO VALIDACIÓN DE EXTRACCIÓN TRADICIONAL",
-            flush=True
-        )
-        print("=" * 70, flush=True)
-
         try:
 
-            resultado_validacion = extraer_catalogo_completo_ia(
+            resultado_ia = extraer_catalogo_completo_ia(
                 file_path,
-                paginas=paginas_validacion_ia
+                paginas=paginas_ia
             )
 
-            productos_validacion_ia = resultado_validacion.get(
-                "productos", []
+            productos_ia = resultado_ia.get("productos", [])
+            
+            for producto in productos_ia:
+                if isinstance(producto, dict):
+                    producto.setdefault("origen", "ia")
+                    
+            
+            errores_ia = resultado_ia.get("errores", [])
+
+            paginas_ia_procesadas = resultado_ia.get(
+                "paginas_procesadas",
+                []
             )
 
-            errores_validacion_ia = resultado_validacion.get(
-                "errores", []
-            )
-
-            paginas_validadas_ia = resultado_validacion.get(
-                "paginas_procesadas", []
-            )
-
-            print("\n========== DEBUG VALIDACIÓN IA ==========")
-
-            print(
-                "Páginas enviadas:",
-                paginas_validacion_ia
-            )
-
-            print(
-                "Productos detectados por IA:",
-                len(productos_validacion_ia)
-            )
-
-            print(
-                "Productos de validación:",
-                productos_validacion_ia
-            )
-
-            print(
-                "Errores de validación:",
-                errores_validacion_ia
-            )
-
-            print(
-                "Páginas verificadas:",
-                paginas_validadas_ia
-            )
-
-            print("\n[DOCUMENT] VALIDACIÓN FINALIZADA", flush=True)
+            print("\n========== DEBUG RESULTADO IA ==========")
+            print("Productos IA:", productos_ia)
+            print("Errores IA:", errores_ia)
+            print("Páginas procesadas:", paginas_ia_procesadas)
 
         except Exception as error:
 
-            errores_validacion_ia.append({
-                "region": "validacion_completa",
-                "error": str(error)
+            errores_ia.append({
+                "error": str(error),
+                "paginas": paginas_ia
             })
 
             print(
-                f"[DOCUMENT] ERROR EN VALIDACIÓN IA: {error}",
+                f"[DOCUMENT] Error general en extracción IA: {error}",
                 flush=True
             )
 
     else:
 
         print(
-            "\n[DOCUMENT] No hay páginas tradicionales para validar.",
+            "\n[DOCUMENT] No hay páginas que requieran IA.",
             flush=True
         )
 
     # --------------------------------------------------------
-    # 5. Unificar resultados tradicionales y catálogo IA
+    # 4. Unificar productos
     # --------------------------------------------------------
-
-    productos_tradicionales = extraccion_tradicional.get(
-        "productos",
-        []
-    )
-
-    # IMPORTANTE:
-    # Los productos de validación NO se agregan aquí.
-    # Solamente se unifican los productos originales.
 
     productos_finales = (
         productos_tradicionales + productos_ia
@@ -554,8 +491,25 @@ def process_pdf(file_path: str):
 
     extraccion_tradicional["productos"] = productos_finales
 
+
+    print("\n========== DEBUG PRODUCTOS CON PRECIO ==========")
+
+    productos_con_precio = [
+        producto
+        for producto in productos_finales
+        if producto.get("precio") is not None
+    ]
+
+    print("Total de productos:", len(productos_finales))
+    print("Productos con precio:", len(productos_con_precio))
+
+    for i, producto in enumerate(productos_con_precio[:5]):
+        print(f"\nPRODUCTO {i + 1}:")
+        print("Datos:", producto)
+
+    print("\n================================================")
     # --------------------------------------------------------
-    # 6. Guardar información de procesamiento
+    # 5. Guardar información del procesamiento
     # --------------------------------------------------------
 
     extraccion_tradicional["errores_ia"] = errores_ia
@@ -574,30 +528,12 @@ def process_pdf(file_path: str):
         paginas_descartadas
     )
 
-    # Resultados independientes de validación.
-
-    extraccion_tradicional["productos_validacion_ia"] = (
-        productos_validacion_ia
-    )
-
-    extraccion_tradicional["errores_validacion_ia"] = (
-        errores_validacion_ia
-    )
-
-    extraccion_tradicional["paginas_validacion_ia"] = (
-        paginas_validacion_ia
-    )
-
-    extraccion_tradicional["paginas_validadas_ia"] = (
-        paginas_validadas_ia
-    )
-
     extraccion_tradicional["clasificacion_paginas"] = (
         clasificaciones
     )
 
     # --------------------------------------------------------
-    # 7. Estadísticas finales
+    # 6. Estadísticas finales
     # --------------------------------------------------------
 
     extraccion_tradicional["total_paginas_pdf"] = total_paginas
@@ -612,47 +548,19 @@ def process_pdf(file_path: str):
         len(paginas_descartadas)
     )
 
-    extraccion_tradicional["total_paginas_validacion_ia"] = (
-        len(paginas_validadas_ia)
-    )
-
     print("\n========== DEBUG EXTRACCION FINAL ==========")
 
-    print(
-        "Productos tradicionales:",
-        len(productos_tradicionales)
-    )
-
-    print(
-        "Productos IA:",
-        len(productos_ia)
-    )
-
-    print(
-        "Productos detectados para validación:",
-        len(productos_validacion_ia)
-    )
-
-    print(
-        "Productos finales:",
-        len(productos_finales)
-    )
-
-    print(
-        "Errores IA:",
-        len(errores_ia)
-    )
-
-    print(
-        "Errores validación:",
-        len(errores_validacion_ia)
-    )
+    print("Productos tradicionales:", len(productos_tradicionales))
+    print("Productos IA:", len(productos_ia))
+    print("Productos finales:", len(productos_finales))
+    print("Errores IA:", len(errores_ia))
 
     print("\n" + "=" * 70, flush=True)
     print("[DOCUMENT] PROCESAMIENTO DEL PDF FINALIZADO", flush=True)
     print("=" * 70, flush=True)
 
     return extraccion_tradicional
+
 
 
 

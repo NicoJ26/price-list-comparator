@@ -18,6 +18,7 @@ class OllamaProvider(BaseAIProvider):
     """
     Gestiona la comunicación con Ollama.
     """
+    estrategia_extraccion = "regiones"
 
     def __init__(
         self,

@@ -537,6 +537,57 @@ def extraer_regiones_pagina(
 
 
 
+
+# ============================================================
+# RENDERIZADO DE PÁGINA COMPLETA
+# ============================================================
+
+def extraer_imagen_pagina(
+    pdf_path,
+    numero_pagina,
+    escala=RENDER_SCALE
+):
+    """
+    Renderiza una página completa del PDF en PNG Base64.
+    """
+
+    if escala <= 0:
+        raise ValueError(
+            "La escala de renderizado debe ser mayor que cero."
+        )
+
+    documento = pymupdf.open(pdf_path)
+
+    try:
+        if (
+            not isinstance(numero_pagina, int)
+            or isinstance(numero_pagina, bool)
+            or numero_pagina < 1
+            or numero_pagina > len(documento)
+        ):
+            raise ValueError(
+                f"El PDF tiene {len(documento)} páginas. "
+                f"La página solicitada es {numero_pagina}."
+            )
+
+        pagina = documento[numero_pagina - 1]
+
+        pixmap = pagina.get_pixmap(
+            matrix=pymupdf.Matrix(escala, escala),
+            colorspace=pymupdf.csRGB,
+            alpha=False
+        )
+
+        return base64.b64encode(
+            pixmap.tobytes("png")
+        ).decode("utf-8")
+
+    finally:
+        documento.close()
+
+
+
+
 # ============================================================
 # NORMALIZACIÓN DE PRODUCTOS
 # ============================================================
@@ -778,10 +829,11 @@ def combinar_productos(productos):
     return productos_combinados
 
 
-# ============================================================
-# EXTRACCIÓN COMPLETA DE UNA PÁGINA
-# ============================================================
 
+
+# ============================================================
+# EXTRACCIÓN DE UNA PÁGINA MEDIANTE IA
+# ============================================================
 
 def extraer_productos_pagina_ia(
     pdf_path,
@@ -791,79 +843,77 @@ def extraer_productos_pagina_ia(
     solapamiento=OVERLAP_RATIO
 ):
     """
-    Extrae productos de una página utilizando IA.
+    Extrae productos utilizando la estrategia del proveedor.
 
-    Informa el progreso y mide el tiempo de cada región.
+    Gemini:
+        Página completa, una consulta.
+
+    Ollama:
+        Dos regiones con solapamiento.
     """
 
     if proveedor is None:
         proveedor = crear_proveedor()
 
+    estrategia = getattr(
+        proveedor,
+        "estrategia_extraccion",
+        "regiones"
+    )
+
     errores = []
     productos = []
 
     print(
-        f"\n  [PAGINA {numero_pagina}] Preparando regiones...",
+        f"\n  [PAGINA {numero_pagina}] "
+        f"Estrategia: {estrategia}",
         flush=True
     )
 
-    inicio_renderizado = time.perf_counter()
+    # --------------------------------------------------------
+    # GEMINI: PÁGINA COMPLETA
+    # --------------------------------------------------------
 
-    # Primero se preparan las dos regiones.
-    try:
-        imagen_izquierda, imagen_derecha = (
-            extraer_regiones_pagina(
+    if estrategia == "pagina_completa":
+
+        print(
+            f"  [PAGINA {numero_pagina}] "
+            "Renderizando página completa...",
+            flush=True
+        )
+
+        inicio_renderizado = time.perf_counter()
+
+        try:
+            imagen = extraer_imagen_pagina(
                 pdf_path,
                 numero_pagina,
-                escala=escala,
-                solapamiento=solapamiento
+                escala=escala
             )
-        )
 
-        tiempo_renderizado = (
-            time.perf_counter() - inicio_renderizado
-        )
+            print(
+                f"  Página renderizada en "
+                f"{time.perf_counter() - inicio_renderizado:.2f} segundos.",
+                flush=True
+            )
 
-        print(
-            f"  [PAGINA {numero_pagina}] "
-            f"Regiones preparadas en "
-            f"{tiempo_renderizado:.2f} segundos.",
-            flush=True
-        )
-
-    except Exception as error:
-        print(
-            f"  [PAGINA {numero_pagina}] "
-            f"ERROR al preparar regiones: {error}",
-            flush=True
-        )
-
-        return {
-            "productos": [],
-            "tiene_imagenes_candidatas": False,
-            "imagenes": [],
-            "descripciones": [],
-            "ocr_lines": [],
-            "errores": [
-                {
+        except Exception as error:
+            return {
+                "productos": [],
+                "tiene_imagenes_candidatas": False,
+                "imagenes": [],
+                "descripciones": [],
+                "ocr_lines": [],
+                "errores": [{
                     "pagina": numero_pagina,
-                    "region": "renderizado",
+                    "region": "pagina_completa",
                     "error": str(error)
-                }
-            ]
-        }
-
-    regiones = [
-        ("izquierda", imagen_izquierda),
-        ("derecha", imagen_derecha)
-    ]
-
-    # Consultar cada región independientemente.
-    for nombre_region, imagen in regiones:
+                }]
+            }
 
         print(
             f"  [PAGINA {numero_pagina}] "
-            f"Consultando IA: region {nombre_region}...",
+            "Consultando Gemini con la página completa...",
             flush=True
         )
 
@@ -875,78 +925,157 @@ def extraer_productos_pagina_ia(
                 proveedor=proveedor
             )
 
-            tiempo_consulta = (
-                time.perf_counter() - inicio_consulta
-            )
+            productos_ia = resultado["productos"]
 
             print(
-                f"  [PAGINA {numero_pagina}] "
-                f"Region {nombre_region} finalizada "
-                f"en {tiempo_consulta / 60:.2f} minutos.",
+                f"  Consulta finalizada en "
+                f"{(time.perf_counter() - inicio_consulta) / 60:.2f} minutos.",
                 flush=True
             )
 
-            productos_region = resultado["productos"]
-
             print(
-                f"  [PAGINA {numero_pagina}] "
-                f"Productos detectados en {nombre_region}: "
-                f"{len(productos_region)}",
+                f"  Productos detectados: {len(productos_ia)}",
                 flush=True
             )
 
-            for producto_ia in productos_region:
+            for indice, producto_ia in enumerate(
+                productos_ia,
+                start=1
+            ):
+                try:
+                    producto = normalizar_producto_ia(
+                        producto_ia,
+                        numero_pagina
+                    )
 
-                producto = normalizar_producto_ia(
-                    producto_ia,
-                    numero_pagina
-                )
+                    productos.append(producto)
 
-                producto["region_origen"] = nombre_region
-
-                productos.append(producto)
+                except Exception as error:
+                    errores.append({
+                        "pagina": numero_pagina,
+                        "region": "pagina_completa",
+                        "producto": indice,
+                        "error": str(error)
+                    })
 
         except Exception as error:
-            tiempo_consulta = (
-                time.perf_counter() - inicio_consulta
-            )
-
             errores.append({
                 "pagina": numero_pagina,
-                "region": nombre_region,
+                "region": "pagina_completa",
                 "error": str(error)
             })
 
             print(
-                f"  [PAGINA {numero_pagina}] "
-                f"ERROR en region {nombre_region}: {error}",
+                f"  ERROR al consultar Gemini: {error}",
                 flush=True
             )
+
+    # --------------------------------------------------------
+    # OLLAMA U OTROS PROVEEDORES: DOS REGIONES
+    # --------------------------------------------------------
+
+    elif estrategia == "regiones":
+
+        print(
+            f"  [PAGINA {numero_pagina}] "
+            "Preparando regiones...",
+            flush=True
+        )
+
+        try:
+            imagen_izquierda, imagen_derecha = (
+                extraer_regiones_pagina(
+                    pdf_path,
+                    numero_pagina,
+                    escala=escala,
+                    solapamiento=solapamiento
+                )
+            )
+
+        except Exception as error:
+            return {
+                "productos": [],
+                "tiene_imagenes_candidatas": False,
+                "imagenes": [],
+                "descripciones": [],
+                "ocr_lines": [],
+                "errores": [{
+                    "pagina": numero_pagina,
+                    "region": "renderizado",
+                    "error": str(error)
+                }]
+            }
+
+        regiones = [
+            ("izquierda", imagen_izquierda),
+            ("derecha", imagen_derecha)
+        ]
+
+        for nombre_region, imagen in regiones:
 
             print(
-                f"  Tiempo hasta el error: "
-                f"{tiempo_consulta / 60:.2f} minutos.",
+                f"  [PAGINA {numero_pagina}] "
+                f"Consultando región {nombre_region}...",
                 flush=True
             )
 
-    # Unificar productos repetidos en el solapamiento.
+            inicio_consulta = time.perf_counter()
+
+            try:
+                resultado = analizar_region(
+                    imagen,
+                    proveedor=proveedor
+                )
+
+                productos_region = resultado["productos"]
+
+                print(
+                    f"  Región {nombre_region}: "
+                    f"{len(productos_region)} productos. "
+                    f"Tiempo: "
+                    f"{(time.perf_counter() - inicio_consulta) / 60:.2f} minutos.",
+                    flush=True
+                )
+
+                for producto_ia in productos_region:
+
+                    producto = normalizar_producto_ia(
+                        producto_ia,
+                        numero_pagina
+                    )
+
+                    producto["region_origen"] = nombre_region
+
+                    productos.append(producto)
+
+            except Exception as error:
+                errores.append({
+                    "pagina": numero_pagina,
+                    "region": nombre_region,
+                    "error": str(error)
+                })
+
+                print(
+                    f"  ERROR en región {nombre_region}: {error}",
+                    flush=True
+                )
+
+        print(
+            f"  [PAGINA {numero_pagina}] "
+            "Combinando productos de las regiones...",
+            flush=True
+        )
+
+        productos = combinar_productos(productos)
+
+    else:
+        raise ValueError(
+            f"Estrategia de extracción desconocida: {estrategia}"
+        )
+
     print(
         f"  [PAGINA {numero_pagina}] "
-        f"Combinando productos...",
-        flush=True
-    )
-
-    cantidad_antes = len(productos)
-
-    productos = combinar_productos(productos)
-
-    cantidad_despues = len(productos)
-
-    print(
-        f"  [PAGINA {numero_pagina}] "
-        f"Combinacion finalizada: "
-        f"{cantidad_despues} productos "
-        f"({cantidad_antes} antes de combinar).",
+        f"Extracción finalizada: {len(productos)} productos.",
         flush=True
     )
 
@@ -958,6 +1087,126 @@ def extraer_productos_pagina_ia(
         "ocr_lines": [],
         "errores": errores
     }
+
+
+    # --------------------------------------------------------
+    # OLLAMA U OTROS PROVEEDORES: DOS REGIONES
+    # --------------------------------------------------------
+
+    elif estrategia == "regiones":
+
+        print(
+            f"  [PAGINA {numero_pagina}] "
+            "Preparando regiones...",
+            flush=True
+        )
+
+        try:
+            imagen_izquierda, imagen_derecha = (
+                extraer_regiones_pagina(
+                    pdf_path,
+                    numero_pagina,
+                    escala=escala,
+                    solapamiento=solapamiento
+                )
+            )
+
+        except Exception as error:
+            return {
+                "productos": [],
+                "tiene_imagenes_candidatas": False,
+                "imagenes": [],
+                "descripciones": [],
+                "ocr_lines": [],
+                "errores": [{
+                    "pagina": numero_pagina,
+                    "region": "renderizado",
+                    "error": str(error)
+                }]
+            }
+
+        regiones = [
+            ("izquierda", imagen_izquierda),
+            ("derecha", imagen_derecha)
+        ]
+
+        for nombre_region, imagen in regiones:
+
+            print(
+                f"  [PAGINA {numero_pagina}] "
+                f"Consultando región {nombre_region}...",
+                flush=True
+            )
+
+            inicio_consulta = time.perf_counter()
+
+            try:
+                resultado = analizar_region(
+                    imagen,
+                    proveedor=proveedor
+                )
+
+                productos_region = resultado["productos"]
+
+                print(
+                    f"  Región {nombre_region}: "
+                    f"{len(productos_region)} productos. "
+                    f"Tiempo: "
+                    f"{(time.perf_counter() - inicio_consulta) / 60:.2f} minutos.",
+                    flush=True
+                )
+
+                for producto_ia in productos_region:
+
+                    producto = normalizar_producto_ia(
+                        producto_ia,
+                        numero_pagina
+                    )
+
+                    producto["region_origen"] = nombre_region
+
+                    productos.append(producto)
+
+            except Exception as error:
+                errores.append({
+                    "pagina": numero_pagina,
+                    "region": nombre_region,
+                    "error": str(error)
+                })
+
+                print(
+                    f"  ERROR en región {nombre_region}: {error}",
+                    flush=True
+                )
+
+        print(
+            f"  [PAGINA {numero_pagina}] "
+            "Combinando productos de las regiones...",
+            flush=True
+        )
+
+        productos = combinar_productos(productos)
+
+    else:
+        raise ValueError(
+            f"Estrategia de extracción desconocida: {estrategia}"
+        )
+
+    print(
+        f"  [PAGINA {numero_pagina}] "
+        f"Extracción finalizada: {len(productos)} productos.",
+        flush=True
+    )
+
+    return {
+        "productos": productos,
+        "tiene_imagenes_candidatas": False,
+        "imagenes": [],
+        "descripciones": [],
+        "ocr_lines": [],
+        "errores": errores
+    }
+
 
 
 

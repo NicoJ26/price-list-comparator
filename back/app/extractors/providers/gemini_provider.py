@@ -20,6 +20,8 @@ class GeminiProvider(BaseAIProvider):
     Gestiona la comunicación con la API de Google Gemini.
     """
 
+    estrategia_extraccion = "pagina_completa"
+
     def __init__(self, model=None, api_key=None):
         self.api_key = api_key or os.getenv("GEMINI_API_KEY")
 
