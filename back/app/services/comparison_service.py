@@ -893,9 +893,18 @@ def _items_desde_ia(extraccion: dict) -> list[dict]:
         precio = parse_precio(producto.get("precio"))
 
         if precio is None:
-            continue
+            print(
+                "[DEBUG CONSERVADO SIN PRECIO]",
+                "pagina=", producto.get("pagina"),
+                "codigo=", producto.get("codigo"),
+                "descripcion=", producto.get("descripcion"),
+                flush=True
+            )
 
         codigo = producto.get("codigo")
+
+        if str(codigo).strip() in {"77", "891"}:
+            print("[DEBUG CODIGO]", producto, flush=True)
 
         descripcion = (
             producto.get("descripcion")
@@ -910,7 +919,7 @@ def _items_desde_ia(extraccion: dict) -> list[dict]:
             producto.get("presentacion", "")
         )
 
-        if not codigo and not descripcion:
+        if not codigo and precio is None:
             continue
 
         items.append({
@@ -1178,7 +1187,7 @@ def extraer_items(extraccion: dict) -> tuple[list[dict], str]:
 class Item:
     codigo: Optional[str]
     descripcion: str
-    precio: float
+    precio: Optional[float]
     clave: str
     presentacion: Optional[str] = None
     origen: Optional[str] = None
@@ -1190,9 +1199,6 @@ def _a_item(raw: dict) -> Optional[Item]:
 
     precio = parse_precio(raw.get("precio"))
 
-    if precio is None:
-        return None
-
     codigo = _normalizar_codigo(raw.get("codigo"))
 
     descripcion = (
@@ -1203,6 +1209,10 @@ def _a_item(raw: dict) -> Optional[Item]:
     )
 
     descripcion = _celda(descripcion)
+
+    # No conservar registros sin código ni descripción.
+    if not codigo and not descripcion:
+        return None
 
     presentacion = _celda(
         raw.get("presentacion", "")
@@ -1251,14 +1261,24 @@ def _presentaciones_compatibles(a: Item, b: Item) -> bool:
 
 
 def _diferencia(a: Item, b: Item, criterio: str, similitud: float) -> dict:
-    dif = round(b.precio - a.precio, 2)
-    pct = round(dif / a.precio * 100, 2) if a.precio else None
 
-    estado = "igual" if dif == 0 else ("subio" if dif > 0 else "bajo")
+    if a.precio is None or b.precio is None:
+        dif = None
+        pct = None
+        estado = "sin_precio"
+    else:
+        dif = round(b.precio - a.precio, 2)
+        pct = round(dif / a.precio * 100, 2) if a.precio else None
+
+        estado = "igual" if dif == 0 else (
+            "subio" if dif > 0 else "bajo"
+        )
 
     revisar = (
         a.requiere_revision
         or b.requiere_revision
+        or a.precio is None
+        or b.precio is None
         or (criterio == "descripcion" and similitud < 95)
     )
 
@@ -1380,7 +1400,17 @@ def comparar_listas(lista_a: list[dict], lista_b: list[dict]) -> dict:
 
     con_cambio = [
         c for c in coincidencias
-        if c["estado"] != "igual"
+        if c["estado"] in ("subio", "bajo")
+    ]
+
+    sin_precio = [
+        c for c in coincidencias
+        if c["estado"] == "sin_precio"
+    ]
+
+    sin_cambio = [
+        c for c in coincidencias
+        if c["estado"] == "igual"
     ]
 
     con_cambio.sort(
@@ -1402,7 +1432,8 @@ def comparar_listas(lista_a: list[dict], lista_b: list[dict]) -> dict:
                 1 for c in con_cambio
                 if c["estado"] == "bajo"
             ),
-            "sin_cambio": len(coincidencias) - len(con_cambio),
+            "sin_cambio": len(sin_cambio),
+            "sin_precio": len(sin_precio),
             "solo_en_a": len(solo_a),
             "solo_en_b": len(solo_b),
         },

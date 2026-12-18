@@ -1,8 +1,13 @@
 import { useMemo, useState } from "react";
 import type { Coincidencia, ComparisonResponse } from "../services/comparisonApi";
 
-const fmt = (n: number) =>
-  n.toLocaleString("es-AR", { style: "currency", currency: "ARS" });
+const fmt = (n: number | null | undefined) =>
+  n == null
+    ? "—"
+    : n.toLocaleString("es-AR", {
+        style: "currency",
+        currency: "ARS",
+      });
 
 // Minúsculas y sin tildes, para que "cafe" encuentre "Café"
 const normalizar = (s: string) =>

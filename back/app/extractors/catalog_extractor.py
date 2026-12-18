@@ -70,6 +70,17 @@ def detectar_codigos(lineas, palabras_pdf=None):
 
     codigos = []
 
+    print(
+        "[DEBUG DETECTAR CODIGOS]",
+        "palabras_pdf:",
+        len(palabras_pdf) if palabras_pdf else 0,
+        "891:",
+        [
+            p[:5] for p in (palabras_pdf or [])
+            if str(p[4]).strip() == "891"
+        ]
+    )
+
     if palabras_pdf:
         for palabra in palabras_pdf:
 
@@ -87,6 +98,15 @@ def detectar_codigos(lineas, palabras_pdf=None):
 
             if not (columna_izquierda or columna_derecha):
                 continue
+
+            if texto == "891":
+                print("\n[DEBUG UBICACION 891]")
+                for p in palabras_pdf:
+                    if abs(p[1] - y0) <= 15:
+                        print(
+                            f"X={p[0]:.1f} Y={p[1]:.1f} "
+                            f"X1={p[2]:.1f} TEXTO={p[4]}"
+                        )
 
             # Evitar encabezados.
             if y0 < 150:
@@ -2300,23 +2320,23 @@ def extraer_productos_pagina(pagina):
     layout = extract_page_layout(pagina)
     palabras_pdf = pagina.get_text("words")
 
-    if pagina.number == 3:
-        print("\n========== TEXTO COMPLETO PAGINA 4 ==========")
+    #if pagina.number == 3:
+    #    print("\n========== TEXTO COMPLETO PAGINA 4 ==========")
 
-        for bloque in pagina.get_text("dict")["blocks"]:
-            if bloque.get("type") != 0:
-                continue
+    #    for bloque in pagina.get_text("dict")["blocks"]:
+    #        if bloque.get("type") != 0:
+    #            continue
 
-            for linea in bloque.get("lines", []):
-                for span in linea.get("spans", []):
-                    print({
-                        "texto": span.get("text"),
-                        "bbox": span.get("bbox"),
-                        "font": span.get("font"),
-                        "size": span.get("size")
-                    })
+    #        for linea in bloque.get("lines", []):
+    #             for span in linea.get("spans", []):
+    #                print({
+    #                    "texto": span.get("text"),
+    #                    "bbox": span.get("bbox"),
+    #                   "font": span.get("font"),
+    #                    "size": span.get("size")
+    #                })
 
-        print("=============================================")
+    #    print("=============================================")
 
     lineas_nativas = layout.get("line_blocks", [])
 
@@ -2398,22 +2418,7 @@ def extraer_productos_pagina(pagina):
         pagina_datos
     )
 
-    print("\n========== DEBUG ALIKATE ==========")
 
-    for linea in lineas_nativas:
-        texto = linea.get("text", "").upper()
-
-        if any(palabra in texto for palabra in ["ALIKATE", "CAJA X 24"]):
-            print("LINEA NATIVA:", linea)
-
-    for descripcion in descripciones:
-        texto = descripcion.get("texto", "").upper()
-
-        if any(palabra in texto for palabra in ["ALIKATE", "CAJA X 24"]):
-            print("DESCRIPCION:", descripcion)
-
-
-    print("==================================\n")
 
     # --------------------------------------------------
     # 4. ASOCIAR DESCRIPCIONES E IMÁGENES

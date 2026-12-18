@@ -346,80 +346,39 @@ def process_pdf(file_path: str):
 
     if paginas_tradicionales:
 
-        print(
-            "\n[DOCUMENT] Procesando páginas con extractor tradicional...",
-            flush=True
-        )
-
         with pymupdf.open(file_path) as documento:
 
             for numero in paginas_tradicionales:
 
-                print(
-                    f"[TRADITIONAL] Procesando página {numero}/{total_paginas}",
-                    flush=True
-                )
-
                 try:
-
                     pagina = documento[numero - 1]
-
                     resultado = extraer_productos_pagina(pagina)
 
-                    print(
-                        f"[DEBUG RETORNO] Página {numero}: "
-                        f"tipo={type(resultado).__name__}, "
-                        f"resultado={resultado}",
-                        flush=True
-                    )
-
                     if resultado is None:
-                        print(
-                            f"[DEBUG ERROR] extraer_productos_pagina devolvió None "
-                            f"en página {numero}",
-                            flush=True
-                        )
                         continue
 
                     productos_pagina = resultado.get("productos") or []
 
-                    print(
-                        f"[DEBUG PRODUCTOS] Página {numero}: "
-                        f"tipo={type(productos_pagina).__name__}",
-                        flush=True
-                    )
-
                     for producto in productos_pagina:
-
                         if isinstance(producto, dict):
                             producto.setdefault("pagina", numero)
                             producto.setdefault("origen", "tradicional")
 
                     productos_tradicionales.extend(productos_pagina)
 
-                    print(
-                        f"[TRADITIONAL] Página {numero}: "
-                        f"{len(productos_pagina)} productos encontrados",
-                        flush=True
-                    )
-
                 except Exception as error:
-
                     import traceback
-
                     print(
                         f"[TRADITIONAL] Error en página {numero}: {error}",
                         flush=True
                     )
-
                     traceback.print_exc()
+    #else:
 
-    else:
-
-        print(
-            "\n[DOCUMENT] No hay páginas para el extractor tradicional.",
-            flush=True
-        )
+    #    print(
+    #        "\n[DOCUMENT] No hay páginas para el extractor tradicional.",
+    #        flush=True
+    #    )
 
     # --------------------------------------------------------
     # 3. Extraer productos de páginas clasificadas para IA
@@ -492,43 +451,43 @@ def process_pdf(file_path: str):
     extraccion_tradicional["productos"] = productos_finales
 
 
-    print("\n========== DEBUG PRODUCTOS CON PRECIO ==========")
+    #print("\n========== DEBUG PRODUCTOS CON PRECIO ==========")
 
-    productos_con_precio = [
-        producto
-        for producto in productos_finales
-        if producto.get("precio") is not None
-    ]
+    #productos_con_precio = [
+    #    producto
+    #    for producto in productos_finales
+    #    if producto.get("precio") is not None
+    #]
 
-    print("\n========== DEBUG PRODUCTOS SIN PRECIO ==========")
+    #print("\n========== DEBUG PRODUCTOS SIN PRECIO ==========")
 
-    productos_sin_precio = [
-        producto
-        for producto in productos_finales
-        if producto.get("precio") is None
-    ]
+    #productos_sin_precio = [
+    #    producto
+    #    for producto in productos_finales
+    #    if producto.get("precio") is None
+    #]
 
-    print("Total sin precio:", len(productos_sin_precio))
+    #print("Total sin precio:", len(productos_sin_precio))
 
-    for i, producto in enumerate(productos_sin_precio):
-        print(f"\nPRODUCTO SIN PRECIO {i + 1}:")
-        print(
-            f"Página: {producto.get('pagina')} | "
-            f"X: {producto.get('x')} | "
-            f"Y: {producto.get('y')}"
-        )
-        print("Datos:", producto)
+    #for i, producto in enumerate(productos_sin_precio):
+    #    print(f"\nPRODUCTO SIN PRECIO {i + 1}:")
+    #    print(
+    #        f"Página: {producto.get('pagina')} | "
+    #        f"X: {producto.get('x')} | "
+    #        f"Y: {producto.get('y')}"
+    #    )
+    #    print("Datos:", producto)
 
-    print("\n================================================")
+    #print("\n================================================")
     
-    print("Total de productos:", len(productos_finales))
-    print("Productos con precio:", len(productos_con_precio))
+    #print("Total de productos:", len(productos_finales))
+    #print("Productos con precio:", len(productos_con_precio))
 
-    for i, producto in enumerate(productos_con_precio[:5]):
-        print(f"\nPRODUCTO {i + 1}:")
-        print("Datos:", producto)
+    #for i, producto in enumerate(productos_con_precio[:5]):
+    #    print(f"\nPRODUCTO {i + 1}:")
+    #    print("Datos:", producto)
 
-    print("\n================================================")
+    #print("\n================================================")
     # --------------------------------------------------------
     # 5. Guardar información del procesamiento
     # --------------------------------------------------------
